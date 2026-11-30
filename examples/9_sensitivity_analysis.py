@@ -1,23 +1,25 @@
 """
-Global and Local Sensitivity Analysis (DFN)
--------------------------------------------
-Demonstrates input feature importance mapping using Ahead-of-Time (AOT) 
-differentiability and Rayon task-parallelism.
+9_sensitivity_analysis.py
+=========================
+Global (Sobol) and local (Enzyme adjoint) sensitivity analysis on Chen2020_DFN.
+Demonstrates input feature importance mapping across C-rates via Rayon batching.
 """
 
 import os
 import sys
+from typing import List, Dict, Tuple, Any
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.stats import sobol_indices, uniform
 from tqdm import tqdm
 
-# Add the 'models' directory to the path to inherit the baseline model
-sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'models'))
-from Chen2020_DFN import Chen2020_DFN # type: ignore
+MODELS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "models"))
+if MODELS_DIR not in sys.path:
+    sys.path.insert(0, MODELS_DIR)
 
 import ion_flux as fx
 from ion_flux.protocols import Sequence, CC
+from Chen2020_DFN import Chen2020_DFN  # type: ignore
 
 # ==============================================================================
 # Configuration
@@ -35,13 +37,18 @@ CONFIG = {
 # Computational Pipelines
 # ==============================================================================
 
-def compute_local_sensitivity(engine: fx.Engine, params_list: list, nominal_params: dict, c_rate: float):
+def compute_local_sensitivity(
+    engine: fx.Engine,
+    params_list: List[str],
+    nominal_params: Dict[str, float],
+    c_rate: float
+) -> Tuple[Dict[str, float], Any]:
     """
     Computes exact local sensitivities via analytical adjoints: 
     "How many extra seconds of discharge do I get if I increase a parameter by 1%?"
     """
     protocol = Sequence([
-        CC(rate=5.0 * c_rate, until=engine.model.V_cell <= CONFIG["v_cutoff"], time=7200)
+        CC(rate=5.0 * c_rate, until=engine.model.V_cell <= CONFIG["v_cutoff"], time=15000)
     ])
     
     # Forward Pass: Records the highly non-linear trajectory tape
@@ -65,7 +72,12 @@ def compute_local_sensitivity(engine: fx.Engine, params_list: list, nominal_para
     return sensitivities, res
 
 
-def compute_global_sobol(engine: fx.Engine, params_list: list, nominal_params: dict, c_rate: float):
+def compute_global_sobol(
+    engine: fx.Engine,
+    params_list: List[str],
+    nominal_params: Dict[str, float],
+    c_rate: float
+) -> Tuple[List[Dict[str, np.ndarray]], Dict[str, float]]:
     """
     Computes global feature variance using Total-Order Sobol Indices (ST).
     "What fraction of the total variability in battery runtime is driven by uncertainty in this parameter?"
@@ -77,7 +89,7 @@ def compute_global_sobol(engine: fx.Engine, params_list: list, nominal_params: d
         for p in params_list
     ]
         
-    protocol = Sequence([CC(rate=5.0 * c_rate, until=engine.model.V_cell <= CONFIG["v_cutoff"], time=7200)])
+    protocol = Sequence([CC(rate=5.0 * c_rate, until=engine.model.V_cell <= CONFIG["v_cutoff"], time=15000)])
     all_trajectories = []
     
     total_evals = CONFIG["sobol_n"] * (len(params_list) + 2)
@@ -94,10 +106,10 @@ def compute_global_sobol(engine: fx.Engine, params_list: list, nominal_params: d
         for i in range(0, len(payloads), chunk_size):
             chunk = payloads[i:i+chunk_size]
             res_chunk = engine.solve_batch(
-                parameters=chunk, 
-                t_span=(0, 7200), 
-                protocols=protocol, 
-                max_workers=os.cpu_count(), 
+                parameters=chunk,
+                t_span=(0, 15000),
+                protocols=protocol,
+                max_workers=os.cpu_count(),
                 show_progress=False
             )
             
@@ -123,7 +135,7 @@ def compute_global_sobol(engine: fx.Engine, params_list: list, nominal_params: d
 # Visualization
 # ==============================================================================
 
-def plot_sensitivity_dashboard(results_data: dict, params_list: list):
+def plot_sensitivity_dashboard(results_data: Dict[float, Dict[str, Any]]) -> None:
     """Renders the 3x3 multi-variate diagnostic dashboard."""
     plt.style.use("seaborn-v0_8-whitegrid")
     fig, axes = plt.subplots(3, 3, figsize=(18, 14))
@@ -180,7 +192,7 @@ def plot_sensitivity_dashboard(results_data: dict, params_list: list):
         for i, v in enumerate(vals_global):
             ax_glob.text(v + 0.02, i, f"{v:.2f}", va='center', fontsize=10)
             
-        ax_glob.set_xlim(0, max(vals_global) * 1.25)
+        ax_glob.set_xlim(0, max(max(vals_global), 1e-6) * 1.25)
         
         if row_idx == 0: 
             ax_glob.set_title(f"Global Feature Importance\n(Sobol $S_T$ vs Time-to-{CONFIG['v_cutoff']}V)", fontsize=12)
@@ -194,7 +206,7 @@ def plot_sensitivity_dashboard(results_data: dict, params_list: list):
 # Main Orchestration
 # ==============================================================================
 
-def main():
+def main() -> None:
     model = Chen2020_DFN()
     engine = fx.Engine(model=model, target=CONFIG["target"])
     
@@ -215,7 +227,7 @@ def main():
             "global_importance": global_importance
         }
         
-    plot_sensitivity_dashboard(results_data, target_params)
+    plot_sensitivity_dashboard(results_data)
 
 if __name__ == "__main__":
     main()

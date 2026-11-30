@@ -1,5 +1,7 @@
 r"""
-Thermal Single Particle Model with Electrolyte (TSPMe)
+Brosa2021_TSPMe.py
+==================
+Thermal Single Particle Model with Electrolyte (TSPMe).
 
 Reference:
 Brosa Planella, F., Sheikh, M., & Widanage, W. D. (2021).
@@ -7,18 +9,22 @@ Brosa Planella, F., Sheikh, M., & Widanage, W. D. (2021).
 model for lithium-ion batteries using asymptotic methods."
 Electrochimica Acta, 388, 138524.
 
-This module implements a systematically reduced thermal-electrochemical model
-that preserves high-fidelity electrolyte dynamics at a fraction of the DFN's
-computational cost. It utilizes exact asymptotic integrals for Ohmic losses
-and precisely tracks spatial heat generation apportionment (Joule, reaction,
-and entropic heating).
+Implements a systematically reduced thermal-electrochemical model preserving
+electrolyte dynamics, exact asymptotic integrals for Ohmic losses, and spatial
+heat generation apportionment (Joule, reaction, and entropic heating).
 """
 
-import math
+from typing import Dict, Any
 import numpy as np
 import matplotlib.pyplot as plt
+
 import ion_flux as fx
 from ion_flux.protocols import Sequence, CC, Rest
+
+
+# ==============================================================================
+# Model Definition
+# ==============================================================================
 
 class ExactTSPMe(fx.PDE):
     """
@@ -60,8 +66,8 @@ class ExactTSPMe(fx.PDE):
     Q_irr = fx.Observable(domain=None, name="Q_irr")
     
     T_amb = fx.Parameter(default=298.15, name="T_amb")
-    Ds_n = fx.Parameter(default=3.3e-14, name="Ds_n")  # <-- ADDED
-    
+    Ds_n = fx.Parameter(default=3.3e-14, name="Ds_n")
+
     terminal = fx.Terminal(current=i_app, voltage=V_cell)
     
     def math(self):
@@ -96,7 +102,6 @@ class ExactTSPMe(fx.PDE):
         # Solid Diffusion (Paper uses 'effective' constants per C-rate/Temp rather than Arrhenius)
         # Note: To replicate the paper's plots exactly at a specific temperature,
         # you would manually tune these constants per run. Here we use the base reference values.
-        # Ds_n = 3.3e-14 
         Ds_p = 4.0e-15
 
         # Helper AST macros
@@ -249,29 +254,17 @@ class ExactTSPMe(fx.PDE):
             }
         }
 
-if __name__ == "__main__":
-    
-    engine = fx.Engine(model=ExactTSPMe(), target="cpu:serial", solver_backend="native")
-    
-    rates = {"0.5C": 2.5, "1C": 5.0, "2C": 10.0}
-    tuned_Dn = {"0.5C": 0.9e-14, "1C": 2.0e-14, "2C": 6.0e-14}
-    results = {}
-    
-    for name, current in rates.items():
-        print(f"Simulating {name} discharge + 2-hour rest...")
-        protocol = Sequence([
-            CC(rate=current, until=engine.model.V_cell <= 2.5, time=15000),
-            Rest(time=7200)
-        ])
-        results[name] = engine.solve(protocol=protocol, parameters={"Ds_n": tuned_Dn[name]})
+# ==============================================================================
+# Visualization
+# ==============================================================================
 
-    # =========================================================================
-    # FIGURE 1: Macro Validation (Voltage & Temperature)
-    # =========================================================================
+def plot_results(results: Dict[str, Any], rates: Dict[str, float]) -> None:
+    """Renders macro validation curves and internal thermodynamic/heat diagnostics."""
+    # --- Figure 1: Macro Validation (Voltage & Temperature) ---
     fig1, axs1 = plt.subplots(2, 2, figsize=(14, 10))
     fig1.suptitle("Brosa Planella et al. (2021) - TSPMe: Macro Validation (LG M50)", fontsize=14, fontweight="bold")
     colors = {"0.5C": "tab:blue", "1C": "tab:orange", "2C": "tab:green"}
-    
+
     for name, res in results.items():
         # Mask strictly to the active discharge phase for Capacity plots
         discharge_mask = res["i_app"].data > 0.1
@@ -279,16 +272,16 @@ if __name__ == "__main__":
         capacity_ah = (t_discharge * rates[name]) / 3600.0
         v_cell_dis = res["V_cell"].data[discharge_mask]
         t_cel_dis = res["T_cell"].data[discharge_mask] - 273.15
-        
+
         # Full protocol time arrays
         t_full = res["Time [s]"].data
         v_cell_full = res["V_cell"].data
         t_cel_full = res["T_cell"].data - 273.15
-        
+
         # Replicating Fig 5 (Discharge vs Capacity)
         axs1[0, 0].plot(capacity_ah, v_cell_dis, label=name, color=colors[name], linewidth=2)
         axs1[0, 1].plot(capacity_ah, t_cel_dis, label=name, color=colors[name], linewidth=2)
-        
+
         # Replicating Fig 8 (Full Protocol vs Time)
         axs1[1, 0].plot(t_full, v_cell_full, label=name, color=colors[name], linewidth=2, linestyle="--")
         axs1[1, 1].plot(t_full, t_cel_full, label=name, color=colors[name], linewidth=2, linestyle="--")
@@ -297,47 +290,43 @@ if __name__ == "__main__":
     axs1[0, 1].set(title="Temperature vs Capacity (Rep. Fig 5b)", ylabel="Cell Temp [°C]", xlabel="Discharge Capacity [Ah]")
     axs1[1, 0].set(title="Voltage vs Time (Rep. Fig 8a)", ylabel="Terminal Voltage [V]", xlabel="Time [s]")
     axs1[1, 1].set(title="Temperature vs Time (Rep. Fig 8b)", ylabel="Cell Temp [°C]", xlabel="Time [s]")
-    
+
     for ax in axs1.flat:
         ax.grid(True, linestyle="--", alpha=0.7)
         ax.legend()
-        
+
     fig1.tight_layout()
 
-    # =========================================================================
-    # FIGURE 2: Thermodynamics & Internal Diagnostics
-    # =========================================================================
+    # --- Figure 2: Thermodynamics & Internal Diagnostics ---
     fig2, axs2 = plt.subplots(2, 2, figsize=(14, 10))
     fig2.suptitle("Brosa Planella et al. (2021) - TSPMe: Thermodynamics & Internal Diagnostics", fontsize=14, fontweight="bold")
-    
-    # --- Top Row: Open-Circuit Potentials (Rep. Fig D.1) ---
+
     stoich_p = np.linspace(0.25, 1.0, 100)
-    u_p = (-0.8090 * stoich_p + 4.4875 
-           - 0.0428 * np.tanh(18.5138 * (stoich_p - 0.5542)) 
-           - 17.7326 * np.tanh(15.7890 * (stoich_p - 0.3117)) 
+    u_p = (-0.8090 * stoich_p + 4.4875
+           - 0.0428 * np.tanh(18.5138 * (stoich_p - 0.5542))
+           - 17.7326 * np.tanh(15.7890 * (stoich_p - 0.3117))
            + 17.5842 * np.tanh(15.9308 * (stoich_p - 0.3120)))
-           
+
     stoich_n = np.linspace(0.0, 1.0, 100)
-    u_n = (1.9793 * np.exp(-39.3631 * stoich_n) + 0.2482 
-           - 0.0909 * np.tanh(29.8538 * (stoich_n - 0.1234)) 
-           - 0.04478 * np.tanh(14.9159 * (stoich_n - 0.2769)) 
+    u_n = (1.9793 * np.exp(-39.3631 * stoich_n) + 0.2482
+           - 0.0909 * np.tanh(29.8538 * (stoich_n - 0.1234))
+           - 0.04478 * np.tanh(14.9159 * (stoich_n - 0.2769))
            - 0.0205 * np.tanh(30.4444 * (stoich_n - 0.6103)))
-           
+
     axs2[0, 0].plot(stoich_p, u_p, color="tab:orange", linewidth=2)
     axs2[0, 0].set(title="Positive Electrode OCP (Rep. Fig D.1)", xlabel="Stoichiometry", ylabel="Open Circuit Potential [V]")
-    
+
     axs2[0, 1].plot(stoich_n, u_n, color="tab:orange", linewidth=2)
     axs2[0, 1].set(title="Negative Electrode OCP (Rep. Fig D.1)", xlabel="Stoichiometry", ylabel="Open Circuit Potential [V]")
 
-    # --- Bottom Row: 2C Diagnostics ---
     res_2c = results["2C"]
     mask = res_2c["i_app"].data > 0.1
     cap = (res_2c["Time [s]"].data[mask] * rates["2C"]) / 3600.0
-    
+
     u_eq, eta_r, eta_e = res_2c["U_eq"].data[mask], res_2c["eta_r"].data[mask], res_2c["eta_e"].data[mask]
     dphi_e, dphi_s, v_cell = res_2c["dPhi_e"].data[mask], res_2c["dPhi_s"].data[mask], res_2c["V_cell"].data[mask]
     l1, l2, l3, l4, l5 = u_eq, u_eq + eta_r, u_eq + eta_r + eta_e, u_eq + eta_r + eta_e + dphi_e, v_cell
-    
+
     ax_v = axs2[1, 0]
     ax_v.plot(cap, l1, 'k--', linewidth=2, label="Thermodynamic $U_{eq}$")
     ax_v.plot(cap, v_cell, 'k-', linewidth=2, label="Terminal $V_{cell}$")
@@ -347,17 +336,46 @@ if __name__ == "__main__":
     ax_v.fill_between(cap, l4, l5, color="tab:gray", alpha=0.5, label=r"Solid Ohmic ($\Delta\Phi_s$)")
     ax_v.set(title="Voltage Penalty Breakdown (2C)", ylabel="Voltage [V]", xlabel="Discharge Capacity [Ah]")
     ax_v.legend(loc="best", fontsize=9)
-    
+
     q_s, q_e, q_irr = res_2c["Q_s"].data[mask], res_2c["Q_e"].data[mask], res_2c["Q_irr"].data[mask]
-    
+
     ax_q = axs2[1, 1]
-    ax_q.stackplot(cap, q_s, q_e, q_irr, labels=["Solid Ohmic ($Q_s$)", "Electrolyte Ohmic ($Q_e$)", "Irreversible Rxn ($Q_{irr}$)"],
-                   colors=["tab:gray", "tab:blue", "tab:red"], alpha=0.7)
+    ax_q.stackplot(
+        cap, q_s, q_e, q_irr,
+        labels=["Solid Ohmic ($Q_s$)", "Electrolyte Ohmic ($Q_e$)", "Irreversible Rxn ($Q_{irr}$)"],
+        colors=["tab:gray", "tab:blue", "tab:red"], alpha=0.7
+    )
     ax_q.set(title="Heat Source Apportionment (2C)", ylabel="Volumetric Heat Gen [$W/m^3$]", xlabel="Discharge Capacity [Ah]")
     ax_q.legend(loc="best", fontsize=9)
-    
+
     for ax in axs2.flat:
         ax.grid(True, linestyle="--", alpha=0.7)
-        
+
     fig2.tight_layout()
     plt.show()
+
+
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
+    engine = fx.Engine(model=ExactTSPMe(), target="cpu:serial", solver_backend="native")
+
+    rates = {"0.5C": 2.5, "1C": 5.0, "2C": 10.0}
+    tuned_Dn = {"0.5C": 0.9e-14, "1C": 2.0e-14, "2C": 6.0e-14}
+    results = {}
+
+    for name, current in rates.items():
+        print(f"Simulating {name} discharge + 2-hour rest...")
+        protocol = Sequence([
+            CC(rate=current, until=engine.model.V_cell <= 2.5, time=15000),
+            Rest(time=7200)
+        ])
+        results[name] = engine.solve(protocol=protocol, parameters={"Ds_n": tuned_Dn[name]})
+
+    plot_results(results, rates)
+
+
+if __name__ == "__main__":
+    main()

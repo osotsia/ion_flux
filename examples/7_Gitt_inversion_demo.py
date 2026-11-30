@@ -1,37 +1,39 @@
 """
-Exact-Gradient GITT Parameter Inversion using ion_flux
-------------------------------------------------------
-Inspired by recent work from the Battery Intelligence Lab:
+7_Gitt_inversion_demo.py
+========================
+Exact-gradient GITT parameter inversion on Chen2020_DFN using Enzyme AD.
+
+References:
 - Jackowska et al. (2026): Fitting solid-state transport limitations in SC-NCM via GITT.
-- Kuhn et al. (2025): The computational bottleneck of fitting voltage relaxations 
-  using surrogate models and Bayesian inference.
-
-Why this matters:
-Extracting exact gradients (dLoss/dParam) through a stiff DFN solver is 
-notoriously difficult, forcing parameterization libraries to rely on slow 
-finite-differences or derivative-free optimizers (like SciPy's differential_evolution).
-
-ion_flux solves this using Ahead-of-Time compilation and the Enzyme LLVM AD plugin. 
-It calculates the exact, continuous Vector-Jacobian Product (VJP) of the entire 
-voltage relaxation curve in a single backward pass. 
-This allows hyper-fast fitting using first-order optimizers like L-BFGS-B.
+- Kuhn et al. (2025): Voltage relaxation fitting via surrogate models and Bayesian inference.
 """
+
 import os
 import sys
 import time
+from typing import Dict, Tuple, Any
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.optimize import minimize
 
-# Add the 'models' directory to the path so we can import Chen2020_DFN
-sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'models'))
+MODELS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "models"))
+if MODELS_DIR not in sys.path:
+    sys.path.insert(0, MODELS_DIR)
 
 import ion_flux as fx
 from ion_flux.protocols import Sequence, CC, Rest
-from Chen2020_DFN import Chen2020_DFN # type: ignore
+from Chen2020_DFN import Chen2020_DFN  # type: ignore
 
 
-def generate_ground_truth(engine: fx.Engine, protocol: Sequence, true_params: dict):
+# ==============================================================================
+# Inversion Pipeline
+# ==============================================================================
+
+def generate_ground_truth(
+    engine: fx.Engine,
+    protocol: Sequence,
+    true_params: Dict[str, float]
+) -> Tuple[np.ndarray, np.ndarray]:
     print("\n[Step 1] Generating Synthetic GITT Lab Data...")
     
     res_true = engine.solve(
@@ -45,7 +47,13 @@ def generate_ground_truth(engine: fx.Engine, protocol: Sequence, true_params: di
     return t_target, v_target
 
 
-def execute_parameter_inversion(engine: fx.Engine, protocol: Sequence, v_target: np.ndarray, init_params: dict, true_params: dict):
+def execute_parameter_inversion(
+    engine: fx.Engine,
+    protocol: Sequence,
+    v_target: np.ndarray,
+    init_params: Dict[str, float],
+    true_params: Dict[str, float]
+) -> Dict[str, float]:
 
     print("\n[Step 2] Running L-BFGS-B Optimizer with Exact Analytical Adjoints...")
     
@@ -110,7 +118,20 @@ def execute_parameter_inversion(engine: fx.Engine, protocol: Sequence, v_target:
     return {"D_s_n": final_D_s_n}
 
 
-def visualize_results(t_target: np.ndarray, v_target: np.ndarray, res_init, res_final, init_params: dict, final_params: dict, t_pulse: float):
+# ==============================================================================
+# Visualization
+# ==============================================================================
+
+def plot_results(
+    t_target: np.ndarray,
+    v_target: np.ndarray,
+    res_init: Any,
+    res_final: Any,
+    init_params: Dict[str, float],
+    final_params: Dict[str, float],
+    t_pulse: float
+) -> None:
+    """Renders voltage fit trajectories and millivolt residuals across GITT pulse/rest."""
 
     init_D_s_n = init_params["D_s_n"]
     final_D_s_n = final_params["D_s_n"]
@@ -148,7 +169,11 @@ def visualize_results(t_target: np.ndarray, v_target: np.ndarray, res_init, res_
     plt.show()
 
 
-def main():
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
     print("Initializing ion_flux DFN Engine...")
     
     # 1. Compile the DFN to a native binary (bypassing Python overhead)
@@ -174,7 +199,7 @@ def main():
     res_init = engine.solve(protocol=protocol, parameters=init_params, show_progress=False)
     res_final = engine.solve(protocol=protocol, parameters=final_params, show_progress=False)
 
-    visualize_results(t_target, v_target, res_init, res_final, init_params, final_params, t_pulse)
+    plot_results(t_target, v_target, res_init, res_final, init_params, final_params, t_pulse)
 
 
 if __name__ == "__main__":

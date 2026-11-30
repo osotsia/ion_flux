@@ -1,25 +1,27 @@
 """
-================================================================================
-Differentiable Electrochemistry: End-to-End Parameter Inversion
-Reference: Chen et al., 2025 (DiffEC) - Figures 3a through 3e
-================================================================================
-This script implements the full inverse problem pipeline to recover heterogeneous 
-electron transfer kinetics and mass transport properties from Cyclic Voltammetry.
+Chen2025_Fe_Redox_CV.py
+=======================
+Differentiable Electrochemistry: End-to-End Cyclic Voltammetry Parameter Inversion.
 
-This architecture utilizes continuous exact-gradient Adjoints (via Enzyme AD) to 
-feed quasi-Newton optimizers (L-BFGS-B), which greatly reduces convergence time 
-and memory requirements.
+Reference:
+Chen et al. (2025) (DiffEC) - Figures 3a through 3e.
+
+Implements the full inverse problem pipeline to recover heterogeneous electron
+transfer kinetics and mass transport properties from Cyclic Voltammetry via
+continuous exact-gradient adjoints (Enzyme AD) and L-BFGS-B.
 """
 
 import time
+from typing import List, Dict, Tuple, Any
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.optimize import minimize
-from matplotlib.lines import Line2D
+
 import ion_flux as fx
 
+
 # ==============================================================================
-# Declarative Model Formulation
+# Model Definition
 # ==============================================================================
 
 class Fe_Redox_CV_Differentiable(fx.PDE):
@@ -116,7 +118,11 @@ class Fe_Redox_CV_Differentiable(fx.PDE):
 # Inversion Pipeline
 # ==============================================================================
 
-def generate_ground_truth(engine: fx.Engine, scan_rates_mV: list, true_params: dict) -> list:
+def generate_ground_truth(
+    engine: fx.Engine,
+    scan_rates_mV: List[int],
+    true_params: Dict[str, float]
+) -> List[Tuple[float, np.ndarray, np.ndarray]]:
     """Generates synthetic empirical data using the target physiological parameters."""
     print("Generating synthetic laboratory data (Ground Truth)...")
     
@@ -135,7 +141,11 @@ def generate_ground_truth(engine: fx.Engine, scan_rates_mV: list, true_params: d
     return ground_truth
 
 
-def execute_parameter_inversion(engine: fx.Engine, ground_truth: list, init_params: dict):
+def execute_parameter_inversion(
+    engine: fx.Engine,
+    ground_truth: List[Tuple[float, np.ndarray, np.ndarray]],
+    init_params: Dict[str, float]
+) -> Dict[str, float]:
     """
     Drives the L-BFGS-B optimizer using exact analytical Vector-Jacobian Products (VJPs).
     Hyperspace parameters are scaled to O(1) to ensure Hessian stability.
@@ -229,10 +239,10 @@ def execute_parameter_inversion(engine: fx.Engine, ground_truth: list, init_para
 
 
 # ==============================================================================
-# Execution & Visualization (2x2 Grid)
+# Visualization
 # ==============================================================================
 
-def visualize_results(plot_data: list, scan_rates_mV: list):
+def plot_results(plot_data: List[Dict[str, Any]], scan_rates_mV: List[int]) -> None:
     """Generates a 2x2 diagnostic dashboard for the CV inversion."""
     fig, axs = plt.subplots(2, 2, figsize=(14, 10))
     colors = plt.cm.viridis(np.linspace(0.8, 0.0, len(scan_rates_mV)))
@@ -317,7 +327,11 @@ def visualize_results(plot_data: list, scan_rates_mV: list):
     plt.show()
 
 
-def main():
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
     print("Compiling AST via Ahead-of-Time (AOT) LLVM/Enzyme Pipeline...")
     model = Fe_Redox_CV_Differentiable()
     engine = fx.Engine(model, target="cpu:serial")
@@ -371,7 +385,7 @@ def main():
             "res_opt_obj": res_opt 
         })
 
-    visualize_results(plot_data, scan_rates_mV)
+    plot_results(plot_data, scan_rates_mV)
 
 if __name__ == "__main__":
     main()

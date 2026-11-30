@@ -1,28 +1,33 @@
 """
-Batch Execution & Unique Protocol Mapping Demo
-----------------------------------------------
-This script demonstrates how to utilize `engine.solve_batch()` to distribute 
-computationally heavy DFN models across multiple vCPUs, completely bypassing 
-the Python Global Interpreter Lock (GIL).
-
-It highlights the ability to map a unique `Sequence` protocol to each 
-individual parameter payload in the batch 1:1.
+8_batch_execution.py
+====================
+Batch execution and 1:1 protocol mapping demo via Rayon thread-pooling.
+Distributes full-order DFN solves across vCPUs without Python GIL contention.
 """
 
 import os
 import sys
-import numpy as np
+from typing import List, Dict, Tuple, Any
 import matplotlib.pyplot as plt
 
-# Add the 'models' directory to the path so we can import Chen2020_DFN
-sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'models'))
+MODELS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "models"))
+if MODELS_DIR not in sys.path:
+    sys.path.insert(0, MODELS_DIR)
 
 import ion_flux as fx
 from ion_flux.protocols import Sequence, CC, Rest
-from Chen2020_DFN import Chen2020_DFN # type: ignore
+from Chen2020_DFN import Chen2020_DFN  # type: ignore
 
 
-def prepare_batch_payloads(engine: fx.Engine, c_rates: list, base_D_s_n: float):
+# ==============================================================================
+# Batch Payload Preparation
+# ==============================================================================
+
+def prepare_batch_payloads(
+    engine: fx.Engine,
+    c_rates: List[float],
+    base_D_s_n: float
+) -> Tuple[List[Dict[str, float]], List[Sequence]]:
     """Generates the parameter and protocol payloads for each battery in the batch."""
     param_payloads = []
     protocol_payloads = []
@@ -44,13 +49,14 @@ def prepare_batch_payloads(engine: fx.Engine, c_rates: list, base_D_s_n: float):
     return param_payloads, protocol_payloads
 
 
-def visualize_results(c_rates: list, results: list):
-    """Renders the diagnostic dashboards for the batch results."""
+# ==============================================================================
+# Visualization
+# ==============================================================================
+
+def plot_results(c_rates: List[float], results: List[Any]) -> None:
+    """Renders voltage vs. time and capacity diagnostic dashboards for the batch."""
     print("\nBatch execution complete. Generating plots...")
 
-    # =========================================================================
-    # Visualization
-    # =========================================================================
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
     fig.suptitle("Chen2020 DFN: Batch Execution with Unique Protocols", fontsize=15, fontweight="bold")
     
@@ -87,7 +93,11 @@ def visualize_results(c_rates: list, results: list):
     plt.show()
 
 
-def main():
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
     print("Compiling Chen2020_DFN to Native C++ Binary...")
     # Bypassing Python overhead; translating AST -> C++ -> LLVM -> Rust FFI
     engine = fx.Engine(model=Chen2020_DFN(), target="cpu:serial")
@@ -109,7 +119,7 @@ def main():
         show_progress=True
     )
     
-    visualize_results(c_rates, results)
+    plot_results(c_rates, results)
 
 
 if __name__ == "__main__":

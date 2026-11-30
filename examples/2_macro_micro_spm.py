@@ -1,5 +1,21 @@
+"""
+2_macro_micro_spm.py
+====================
+1D-1D Macro-Micro Single Particle Model.
+Validates hierarchical cross-product meshes and regional algebraic constraints (DAEs).
+"""
+
+from typing import Any
+import numpy as np
+import matplotlib.pyplot as plt
+
 import ion_flux as fx
 from ion_flux.protocols import Sequence, CC, Rest
+
+
+# ==============================================================================
+# Model Definition
+# ==============================================================================
 
 class MacroMicroSPM(fx.PDE):
     """
@@ -87,31 +103,20 @@ class MacroMicroSPM(fx.PDE):
             }
         }
 
-if __name__ == "__main__":
-    import numpy as np
-    import matplotlib.pyplot as plt
+# ==============================================================================
+# Visualization
+# ==============================================================================
 
-    model=MacroMicroSPM()
-    engine = fx.Engine(model, target="cpu:serial", solver_backend="native")
-    
-    protocol = Sequence([
-        CC(rate=30.0, until=model.V_cell <= 3.0, time=3600),
-        Rest(time=600)
-    ])
-    
-    print("Executing Macro-Micro SPM protocol...")
-    res = engine.solve(protocol=protocol)
-    print(f"Simulation Complete. Final Voltage: {res['V_cell'].data[-1]:.3f} V")
-
-
+def plot_results(res: Any) -> None:
+    """Renders terminal voltage and final spatial solid potential distributions."""
     t_hours = res["Time [s]"].data / 3600.0
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
     fig.suptitle("1D-1D Macro-Micro SPM (30A Discharge)", fontsize=14, fontweight="bold")
-    
+
     ax1.plot(t_hours, res["V_cell"].data, linewidth=2)
     ax1.set(xlabel="Time [h]", ylabel="Voltage [V]", title="Terminal Voltage")
     ax1.grid(True, linestyle="--", alpha=0.6)
-    
+
     # Extract the final spatial solid potentials across the macro axes
     x_n = np.linspace(0, 40, 10)
     x_p = np.linspace(60, 100, 10)
@@ -120,6 +125,30 @@ if __name__ == "__main__":
     ax2.set(xlabel="Position [µm]", ylabel="Solid Potential [V]", title="Final Solid Potentials")
     ax2.grid(True, linestyle="--", alpha=0.6)
     ax2.legend(loc="center right")
-    
+
     plt.tight_layout()
     plt.show()
+
+
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
+    model = MacroMicroSPM()
+    engine = fx.Engine(model, target="cpu:serial", solver_backend="native")
+
+    protocol = Sequence([
+        CC(rate=30.0, until=model.V_cell <= 3.0, time=3600),
+        Rest(time=600)
+    ])
+
+    print("Executing Macro-Micro SPM protocol...")
+    res = engine.solve(protocol=protocol)
+    print(f"Simulation Complete. Final Voltage: {res['V_cell'].data[-1]:.3f} V")
+
+    plot_results(res)
+
+
+if __name__ == "__main__":
+    main()

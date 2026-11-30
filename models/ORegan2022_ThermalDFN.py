@@ -1,5 +1,7 @@
 r"""
-Thermal-Electrochemical Doyle-Fuller-Newman (DFN) Model
+ORegan2022_ThermalDFN.py
+========================
+Thermal-Electrochemical Doyle-Fuller-Newman (DFN) Model.
 
 Reference:
 O'Regan, K., Brosa Planella, F., Widanage, W. D., & Kendrick, E. (2022).
@@ -20,10 +22,17 @@ This eliminates all spatial gradients from the thermal ODE while preserving exac
 
 import math
 import time
+from typing import Dict, Any
 import numpy as np
 import matplotlib.pyplot as plt
+
 import ion_flux as fx
 from ion_flux.protocols import Sequence, CC, Rest
+
+
+# ==============================================================================
+# Configuration & Model Definition
+# ==============================================================================
 
 class MeshConfig:
     """Configuration class for the spatial discretization mesh."""
@@ -308,7 +317,11 @@ class ThermalDFN(fx.PDE):
         }
     
 
-def run_parallel_processes(model):
+# ==============================================================================
+# Execution Pipeline
+# ==============================================================================
+
+def run_parallel_processes(model: fx.PDE) -> Dict[str, Any]:
     print("Compiling Exact Thermal DFN Math to Native C++ Binary...")
     start_time = time.perf_counter()
     engine = fx.Engine(model=model, target="cpu:serial", solver_backend="native")
@@ -340,14 +353,17 @@ def run_parallel_processes(model):
     return {keys_order[i]: res for i, res in enumerate(batch_results)}
 
 
-if __name__ == "__main__":
-    results = run_parallel_processes(ThermalDFN())
+# ==============================================================================
+# Visualization
+# ==============================================================================
 
+def plot_results(results: Dict[str, Any]) -> None:
+    """Renders macro voltage/temperature validation and 2C spatial diagnostics."""
     res_2c = results["2C"]
     t_2c = res_2c["Time [s]"].data
     mask_discharge = res_2c["i_app"].data > 0.1
     t_discharge = t_2c[mask_discharge]
-    
+
     idx_10 = np.searchsorted(t_discharge, t_discharge[-1] * 0.10)
     idx_50 = np.searchsorted(t_discharge, t_discharge[-1] * 0.50)
     idx_90 = np.searchsorted(t_discharge, t_discharge[-1] * 0.90)
@@ -355,24 +371,21 @@ if __name__ == "__main__":
     dod_labels = ["10% DoD", "50% DoD", "90% DoD"]
     colors = ["tab:blue", "tab:orange", "tab:red"]
 
-    # =========================================================================
-    # COMBINED FIGURE: Macro Validation & Internal Spatial Diagnostics
-    # =========================================================================
     fig, axs = plt.subplots(3, 2, figsize=(14, 15))
     fig.suptitle("O'Regan et al. (2022) - Thermal DFN Simulation Diagnostics", fontsize=16, fontweight="bold")
 
-    # --- ROW 0: Macro Validation (Voltage & Temperature) ---
+    # --- Row 0: Macro Validation (Voltage & Temperature) ---
     for name, res in results.items():
         t_sec = res["Time [s]"].data
         c = {"0.5C": "tab:blue", "1C": "tab:orange", "2C": "tab:green"}[name]
-        
+
         axs[0, 0].plot(t_sec, res["V_cell"].data, label=name, color=c, linewidth=2)
         axs[0, 1].plot(t_sec, res["T_cell"].data - 273.15, label=name, color=c, linewidth=2)
 
     axs[0, 0].set(title="Terminal Voltage Profiles (Rep: Fig 15)", xlabel="Time [s]", ylabel="Voltage [V]")
     axs[0, 1].set(title="Lumped Temperature Profiles (Rep: Fig 15)", xlabel="Time [s]", ylabel="Temperature [°C]")
 
-    # --- ROW 1 & 2 Setup: Spatial Diagnostics (2C Discharge) ---
+    # --- Rows 1 & 2: Spatial Diagnostics (2C Discharge) ---
     x_cell = np.linspace(0, MeshConfig.L_cell * 1e6, MeshConfig.res_cell)
     x_anode = np.linspace(0, MeshConfig.L_n * 1e6, MeshConfig.res_n)
     x_cathode = np.linspace((MeshConfig.L_n + MeshConfig.L_s) * 1e6, MeshConfig.L_cell * 1e6, MeshConfig.res_p)
@@ -418,3 +431,16 @@ if __name__ == "__main__":
 
     fig.tight_layout()
     plt.show()
+
+
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
+    results = run_parallel_processes(ThermalDFN())
+    plot_results(results)
+
+
+if __name__ == "__main__":
+    main()

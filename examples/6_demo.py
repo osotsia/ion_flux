@@ -1,23 +1,26 @@
 """
-ion_flux vs. Graph-Based Architectures (e.g., PyBaMM/CasADi)
+6_demo.py
+=========
+Architectural capabilities demonstration: ion_flux vs. graph-based architectures.
 
-This script highlights three use-cases that severely degrade in legacy 
-Symbolic-to-Numeric architectures due to high memory footprints, GIL locking, 
-and lack of continuous time-domain automatic differentiation.
-
-By leveraging Ahead-of-Time (AOT) LLVM compilation, Rust-based memory isolation, 
-and continuous Adjoint sensitivity tracking, ion_flux handles these with zero 
-boilerplate, zero cold-starts, and mathematical exactness.
+Highlights three workloads that degrade in symbolic-to-numeric pipelines due to
+memory footprint, GIL locking, and missing continuous time-domain AD:
+  1. Zero cold-start serverless fleet batching via Rayon
+  2. Microsecond-latency stateful BMS hardware-in-the-loop co-simulation
+  3. End-to-end discrete adjoint gradient optimization via Enzyme AD
 """
 
-import time
 import os
+import time
 import numpy as np
 from scipy.optimize import minimize
+from scipy.stats import pearsonr
+
 import ion_flux as fx
 
+
 # ==============================================================================
-# Base Model Definition
+# Model Definition
 # ==============================================================================
 class FastSPM(fx.PDE):
     """A compact Single Particle Model mapping physical parameters to cycler voltage."""
@@ -57,7 +60,7 @@ class FastSPM(fx.PDE):
 # ==============================================================================
 # SCENARIO 1: Stateless Fleet-Scale SaaS Batching & Global Sensitivity
 # ==============================================================================
-def scenario_1_saas_fleet_batching():
+def scenario_1_saas_fleet_batching() -> None:
     print("\n--- SCENARIO 1: Stateless Fleet-Scale SaaS Batching & Global Sensitivity ---")
     
     # 1. Compile exactly once (simulating a CI/CD build step)
@@ -107,10 +110,8 @@ def scenario_1_saas_fleet_batching():
     # Target: The final cell voltage at t=3600s
     qoi_voltage = np.array([res["V_cell"].data[-1] for res in results])
     
-    # Utilizing Pearson correlation squared (R^2) as a proxy for first-order global 
+    # Utilizing Pearson correlation squared (R^2) as a proxy for first-order global
     # variance contribution.
-    from scipy.stats import pearsonr
-    
     r_ds, _ = pearsonr(D_s_samples, qoi_voltage)
     r_res, _ = pearsonr(R_samples, qoi_voltage)
     
@@ -125,7 +126,7 @@ def scenario_1_saas_fleet_batching():
 # ==============================================================================
 # SCENARIO 2: Real-Time BMS Hardware-in-the-Loop (Micro-stepping)
 # ==============================================================================
-def scenario_2_real_time_bms_control():
+def scenario_2_real_time_bms_control() -> None:
     print("\n--- SCENARIO 2: Microsecond-Latency BMS Co-Simulation ---")
     
     engine = fx.Engine(model=FastSPM(), target="cpu:serial")
@@ -177,7 +178,7 @@ def scenario_2_real_time_bms_control():
 # ==============================================================================
 # SCENARIO 3: End-to-End Adjoint Gradient Optimization
 # ==============================================================================
-def scenario_3_adjoint_gradient_optimization():
+def scenario_3_adjoint_gradient_optimization() -> None:
     print("\n--- SCENARIO 3: End-to-End Adjoint Gradient Optimization ---")
     
     engine = fx.Engine(model=FastSPM(), target="cpu:serial")
@@ -262,7 +263,15 @@ def scenario_3_adjoint_gradient_optimization():
     if os.path.exists("spm_prod.so"): os.remove("spm_prod.so")
     if os.path.exists("spm_prod.so.meta.json"): os.remove("spm_prod.so.meta.json")
 
-if __name__ == "__main__":
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
     scenario_1_saas_fleet_batching()
     scenario_2_real_time_bms_control()
     scenario_3_adjoint_gradient_optimization()
+
+
+if __name__ == "__main__":
+    main()

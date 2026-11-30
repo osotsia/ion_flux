@@ -1,5 +1,20 @@
+"""
+4_swelling_spm.py
+=================
+Single Particle Model with physical particle swelling.
+Validates Arbitrary Lagrangian-Eulerian (ALE) kinematics and moving boundaries.
+"""
+
+from typing import Any
+import matplotlib.pyplot as plt
+
 import ion_flux as fx
 from ion_flux.protocols import Sequence, CC, Rest
+
+
+# ==============================================================================
+# Model Definition
+# ==============================================================================
 
 class SwellingSPM(fx.PDE):
     """
@@ -49,34 +64,49 @@ class SwellingSPM(fx.PDE):
             }
         }
 
-if __name__ == "__main__":
-    import matplotlib.pyplot as plt
+# ==============================================================================
+# Visualization
+# ==============================================================================
 
-    model=SwellingSPM()
-    engine = fx.Engine(model, target="cpu:serial")
-    
-    protocol = Sequence([
-        CC(rate=10.0, until=model.V_cell <= 3.0, time=3600),
-        Rest(time=600)
-    ])
-    
-    print("Executing Swelling SPM protocol...")
-    res = engine.solve(protocol=protocol)
-    print(f"Simulation Complete. Final Voltage: {res['V_cell'].data[-1]:.3f} V")
-    print(f"Final Particle Radius: {res['R_particle'].data[-1]*1e6:.3f} um")
-
+def plot_results(res: Any) -> None:
+    """Renders discharge voltage and dynamic particle radius swelling trajectories."""
     t_hours = res["Time [s]"].data / 3600.0
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
     fig.suptitle("SPM with Particle Swelling (Moving Boundary Kinematics)", fontsize=14, fontweight="bold")
-    
+
     ax1.plot(t_hours, res["V_cell"].data, linewidth=2, color="tab:purple")
     ax1.set(xlabel="Time [h]", ylabel="Voltage [V]", title="Discharge Voltage")
     ax1.grid(True, linestyle="--", alpha=0.6)
-    
+
     r_um = res["R_particle"].data * 1e6
     ax2.plot(t_hours, r_um, linewidth=2, color="tab:red")
     ax2.set(xlabel="Time [h]", ylabel="Particle Radius [µm]", title="Cathode Particle Physical Swelling")
     ax2.grid(True, linestyle="--", alpha=0.6)
-    
+
     plt.tight_layout()
     plt.show()
+
+
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
+    model = SwellingSPM()
+    engine = fx.Engine(model, target="cpu:serial")
+
+    protocol = Sequence([
+        CC(rate=10.0, until=model.V_cell <= 3.0, time=3600),
+        Rest(time=600)
+    ])
+
+    print("Executing Swelling SPM protocol...")
+    res = engine.solve(protocol=protocol)
+    print(f"Simulation Complete. Final Voltage: {res['V_cell'].data[-1]:.3f} V")
+    print(f"Final Particle Radius: {res['R_particle'].data[-1] * 1e6:.3f} um")
+
+    plot_results(res)
+
+
+if __name__ == "__main__":
+    main()

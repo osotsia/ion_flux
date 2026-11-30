@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-scripts/benchmark_suite.py
-==========================
+benchmark_suite.py
+==================
 Automated benchmarking harness for ion_flux.
 Measures execution latency across 0D, 1D, 1D-1D multi-scale, ALE, and Adjoint regimes.
 
@@ -17,26 +17,22 @@ import time
 import math
 import argparse
 import json
-from typing import Dict, Any, List, Callable, Optional
+from importlib.machinery import SourceFileLoader
+from typing import Dict, Any, List, Callable
 import numpy as np
 
 # Ensure repository root and submodules are importable
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-if REPO_ROOT not in sys.path:
-    sys.path.insert(0, REPO_ROOT)
-    sys.path.insert(0, os.path.join(REPO_ROOT, "models"))
-    sys.path.insert(0, os.path.join(REPO_ROOT, "examples"))
+for path in [REPO_ROOT, os.path.join(REPO_ROOT, "models"), os.path.join(REPO_ROOT, "examples")]:
+    if path not in sys.path:
+        sys.path.insert(0, path)
 
 import ion_flux as fx
-from ion_flux.protocols import Sequence, CC, Rest
+from ion_flux.protocols import Sequence, CC
 
-# Import Standard Models
-from Chen2020_DFN import Chen2020_DFN # type:ignore
-from Brosa2021_TSPMe import ExactTSPMe # type:ignore
-from Paten2026_DC1 import Paten2026_DC1 # type:ignore
-
-# Import Example Models dynamically
-from importlib.machinery import SourceFileLoader
+from Chen2020_DFN import Chen2020_DFN  # type: ignore
+from Brosa2021_TSPMe import ExactTSPMe  # type: ignore
+from Paten2026_DC1 import Paten2026_DC1  # type: ignore
 
 ecm_mod = SourceFileLoader("ecm", os.path.join(REPO_ROOT, "examples", "1_equivalent_circuit.py")).load_module()
 spm_mod = SourceFileLoader("spm", os.path.join(REPO_ROOT, "examples", "3_single_particle.py")).load_module()
@@ -48,7 +44,7 @@ SwellingSPM = ale_mod.SwellingSPM
 
 
 # ==============================================================================
-# In-Memory Test Models (Unique Test Oracles)
+# Model Definition & Registry
 # ==============================================================================
 
 class StiffAdjointDiffusionPDE(fx.PDE):
@@ -184,7 +180,7 @@ def get_benchmark_registry() -> List[BenchmarkCase]:
     ))
 
     # --- Category E: Reverse-Mode Discrete Adjoint Sensitivities ---
-    def run_adjoint_pass(eng: fx.Engine):
+    def run_adjoint_pass(eng: fx.Engine) -> Any:
         t_eval = np.linspace(0, 10.0, 50)
         res = eng.solve(
             t_eval=t_eval, 
@@ -334,7 +330,11 @@ def print_summary_table(results: Dict[str, Any]) -> None:
     print("=" * 125 + "\n")
 
 
-def main():
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
     parser = argparse.ArgumentParser(description="ion_flux performance benchmark harness.")
     parser.add_argument("--export", type=str, default="", help="Path to export results as JSON.")
     args = parser.parse_args()

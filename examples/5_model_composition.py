@@ -1,6 +1,19 @@
-#### Step A: Define Reusable Submodels
+"""
+5_model_composition.py
+======================
+Demonstrates hierarchical AST composition using reusable submodels and fx.merge().
+"""
+
+from typing import Any
+import matplotlib.pyplot as plt
+
 import ion_flux as fx
 from ion_flux.protocols import Sequence, CC, Rest
+
+
+# ==============================================================================
+# Model Definition
+# ==============================================================================
 
 class FickianParticle(fx.PDE):
     """A highly reusable submodel for solid diffusion."""
@@ -22,7 +35,6 @@ class FickianParticle(fx.PDE):
             "initial_conditions": {}
         }
 
-#### Step B: Compose the Full Model
 class ModularSPM(fx.PDE):
     """Composes the full cell using instantiated submodels."""
     
@@ -66,21 +78,12 @@ class ModularSPM(fx.PDE):
             self.pos_particle.math(j_flux=j_p)
         )
     
-if __name__ == "__main__":
-    import matplotlib.pyplot as plt
+# ==============================================================================
+# Visualization
+# ==============================================================================
 
-    # Standard compilation and execution payload
-    model=ModularSPM()
-    engine = fx.Engine(model, target="cpu:serial")
-        
-    protocol = Sequence([
-        CC(rate=1.0, until=model.V_cell <= -5, time=3600),
-        Rest(time=600)
-    ])
-
-    print("Executing Modular Composition SPM...")
-    res = engine.solve(protocol=protocol)
-    
+def plot_results(res: Any) -> None:
+    """Renders terminal voltage trajectory for the composed modular SPM."""
     t_hours = res["Time [s]"].data / 3600.0
     plt.figure(figsize=(8, 5))
     plt.plot(t_hours, res["V_cell"].data, linewidth=2, color="tab:brown")
@@ -90,3 +93,26 @@ if __name__ == "__main__":
     plt.grid(True, linestyle="--", alpha=0.6)
     plt.tight_layout()
     plt.show()
+
+
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
+    model = ModularSPM()
+    engine = fx.Engine(model, target="cpu:serial")
+
+    protocol = Sequence([
+        CC(rate=1.0, until=model.V_cell <= -5, time=3600),
+        Rest(time=600)
+    ])
+
+    print("Executing Modular Composition SPM...")
+    res = engine.solve(protocol=protocol)
+
+    plot_results(res)
+
+
+if __name__ == "__main__":
+    main()

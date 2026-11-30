@@ -1,21 +1,28 @@
 r"""
-Isothermal Pseudo-Two-Dimensional (P2D) Doyle-Fuller-Newman Model
+Chen2020_DFN.py
+===============
+Isothermal Pseudo-Two-Dimensional (P2D) Doyle-Fuller-Newman Model.
 
 Reference:
 Chen, C.-H., Brosa Planella, F., O'Regan, K., Gastol, D., Widanage, W. D., & Kendrick, E. (2020).
 "Development of experimental techniques for parameterization of multi-scale lithium-ion battery models."
 Journal of The Electrochemical Society, 167(8), 080534.
 
-This module implements the comprehensive 35-parameter dataset for the commercial
-LG M50 21700 cell (NMC 811 / Graphite-SiOx). It leverages hierarchical macro-micro
-composite domains to model solid diffusion, exposing severe electrolyte starvation,
-reaction heterogeneity, and cathode surface saturation during high C-rate discharges.
+Implements the 35-parameter dataset for the commercial LG M50 21700 cell
+(NMC 811 / Graphite-SiOx) using hierarchical macro-micro composite domains.
 """
 
+from typing import Dict, Any
 import numpy as np
 import matplotlib.pyplot as plt
+
 import ion_flux as fx
 from ion_flux.protocols import Sequence, CC, Rest
+
+
+# ==============================================================================
+# Model Definition
+# ==============================================================================
 
 class Chen2020_DFN(fx.PDE):
     # =========================================================================
@@ -254,47 +261,27 @@ class Chen2020_DFN(fx.PDE):
             }
         }
 
-if __name__ == "__main__":
-    engine = fx.Engine(model=Chen2020_DFN(), target="cpu:serial", solver_backend="native")
-    
-    discharge_rates = {
-        "C/2":  {"current": 2.5, "D_s_n": 1.3e-14},
-        "1C":   {"current": 5.0, "D_s_n": 3.3e-14},
-        "1.5C": {"current": 7.5, "D_s_n": 6.3e-14}
-    }
-    
-    results = {}
-    
-    for label, params in discharge_rates.items():
-        print(f"Simulating {label} discharge + 2-hour relaxation...")
-        protocol = Sequence([
-            CC(rate=params["current"], until=engine.model.V_cell <= 2.5, time=15000),
-            Rest(time=7200)
-        ])
-        
-        results[label] = engine.solve(protocol=protocol, parameters={"D_s_n": params["D_s_n"]})
+# ==============================================================================
+# Visualization
+# ==============================================================================
 
-    # =========================================================================
-    # Spatial Coordinate Definitions
-    # =========================================================================
+def plot_results(results: Dict[str, Any]) -> None:
+    """Renders macro discharge validation and internal micro-scale diagnostics."""
     x_cell = np.linspace(0, 172.8, 72)
     x_anode = np.linspace(0, 85.2, 35)
     r_cathode = np.linspace(0, 5.22, 15)
 
-    # =========================================================================
-    # FIGURE: Combined Macro & Micro Diagnostics
-    # =========================================================================
     fig, axs = plt.subplots(2, 2, figsize=(14, 10))
     fig.suptitle("Chen et al. (2020) - P2D DFN: Macro & Micro Diagnostics", fontsize=15, fontweight="bold")
-    
+
     colors_macro = {"C/2": "tab:blue", "1C": "tab:orange", "1.5C": "tab:red"}
-    
+
     # --- Top Row: Macro Validation (Across All C-Rates) ---
     for label, res in results.items():
         t_hours = res["Time [s]"].data / 3600.0
         mask = res["i_app"].data > 0.1
         c_e_end = res["c_e"].data[mask][-1]
-        
+
         axs[0, 0].plot(t_hours, res["V_cell"].data, label=label, color=colors_macro[label], linewidth=2)
         axs[0, 1].plot(x_cell, c_e_end, label=f"{label} (End of Discharge)", color=colors_macro[label], linewidth=2)
 
@@ -308,23 +295,22 @@ if __name__ == "__main__":
     t_15c = res_15c["Time [s]"].data
     mask_discharge = res_15c["i_app"].data > 0.1
     t_discharge = t_15c[mask_discharge]
-    
+
     idx_10 = np.searchsorted(t_discharge, t_discharge[-1] * 0.10)
     idx_50 = np.searchsorted(t_discharge, t_discharge[-1] * 0.50)
     idx_90 = np.searchsorted(t_discharge, t_discharge[-1] * 0.90)
-    
+
     J_n_history = res_15c["J_n_obs"].data
     c_s_p_history = res_15c["c_s_p"].data
-    
+
     colors_micro = ["tab:blue", "tab:orange", "tab:red"]
     labels_micro = ["10% DOD", "50% DOD", "90% DOD"]
-    
+
     for idx, label_text, color in zip([idx_10, idx_50, idx_90], labels_micro, colors_micro):
         axs[1, 0].plot(x_anode, J_n_history[idx], color=color, linewidth=2.5, label=label_text)
-        
-        # The cathode has 31 macro nodes. The particle exactly at the separator is index 0.
+
         # Reshape the flat 1D array into the 2D hierarchical geometry (31 macro x 15 micro)
-        c_radial_profile = c_s_p_history[idx].reshape((31, 15))[0, :] 
+        c_radial_profile = c_s_p_history[idx].reshape((31, 15))[0, :]
         axs[1, 1].plot(r_cathode, c_radial_profile, color=color, linewidth=2.5, label=label_text)
 
     axs[1, 0].set(title="Anode Reaction Current Heterogeneity (1.5C)", xlabel=r"Distance from Anode Collector $[\mu m]$", ylabel="Volumetric Current, $J_n$ $[A/m^3]$")
@@ -334,6 +320,36 @@ if __name__ == "__main__":
     for ax in axs.flat:
         ax.grid(True, linestyle="--", alpha=0.6)
         ax.legend(loc="best")
-        
+
     fig.tight_layout()
     plt.show()
+
+
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
+    engine = fx.Engine(model=Chen2020_DFN(), target="cpu:serial", solver_backend="native")
+
+    discharge_rates = {
+        "C/2":  {"current": 2.5, "D_s_n": 1.3e-14},
+        "1C":   {"current": 5.0, "D_s_n": 3.3e-14},
+        "1.5C": {"current": 7.5, "D_s_n": 6.3e-14}
+    }
+
+    results = {}
+
+    for label, params in discharge_rates.items():
+        print(f"Simulating {label} discharge + 2-hour relaxation...")
+        protocol = Sequence([
+            CC(rate=params["current"], until=engine.model.V_cell <= 2.5, time=15000),
+            Rest(time=7200)
+        ])
+        results[label] = engine.solve(protocol=protocol, parameters={"D_s_n": params["D_s_n"]})
+
+    plot_results(results)
+
+
+if __name__ == "__main__":
+    main()

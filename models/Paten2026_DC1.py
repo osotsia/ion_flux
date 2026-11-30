@@ -1,21 +1,28 @@
 """
-Reproduction of Figure 8 from Paten et al. (2026), J. Electrochem. Soc. 173 030503:
-"Dual-Continuum Models of Lithium-Ion Batteries are Fast and Accurate Alternatives 
+Paten2026_DC1.py
+================
+First-Order Dual-Continuum (DC1) vs. DFN Benchmark (Figure 8 Reproduction).
+
+Reference:
+Paten et al. (2026), J. Electrochem. Soc. 173 030503.
+"Dual-Continuum Models of Lithium-Ion Batteries are Fast and Accurate Alternatives
 to the Doyle-Fuller-Newman Approach: I. Derivation and Validation"
 
-Comparison of DFN vs. First-Order Dual-Continuum (DC1) models on a commercial 
-LG M50 21700 cell (NMC 811 / Graphite-SiOx) at 0.5C, 1.0C, and 1.5C discharge rates.
+Compares DFN vs. DC1 on a commercial LG M50 21700 cell at 0.5C, 1.0C, and 1.5C.
 """
 
+from typing import Dict, Any
 import numpy as np
 import matplotlib.pyplot as plt
+
 import ion_flux as fx
 from ion_flux.protocols import Sequence, CC
 
 
-# =============================================================================
-# 1. First-Order Dual-Continuum Model (DC1) - Paten et al. (2026)
-# =============================================================================
+# ==============================================================================
+# Model Definitions
+# ==============================================================================
+
 class Paten2026_DC1(fx.PDE):
     """
     Dual-Continuum First-Order Model (DC1).
@@ -182,9 +189,6 @@ class Paten2026_DC1(fx.PDE):
         }
 
 
-# =============================================================================
-# 2. Benchmark Doyle-Fuller-Newman (DFN) Model - Paten et al. (2026)
-# =============================================================================
 class Paten2026_DFN(fx.PDE):
     """
     Standard Pseudo-Two-Dimensional (P2D) DFN Model with Table IV parameters.
@@ -345,10 +349,44 @@ class Paten2026_DFN(fx.PDE):
         }
 
 
-# =============================================================================
-# 3. Execution Pipeline & Plotting (Figure 8 Reproduction)
-# =============================================================================
-def main():
+# ==============================================================================
+# Visualization
+# ==============================================================================
+
+def plot_results(results_dc1: Dict[str, Any], results_dfn: Dict[str, Any]) -> None:
+    """Renders Figure 8 comparison of DC1 vs. DFN cell voltage across C-rates."""
+    fig, axs = plt.subplots(1, 3, figsize=(15, 5), sharey=True)
+    fig.suptitle(
+        "Reproduction of Figure 8: Experimental Cell Voltage vs DFN and DC1 Models\n"
+        "(Paten et al. 2026, J. Electrochem. Soc. 173 030503)",
+        fontsize=13, fontweight="bold"
+    )
+
+    panels = [("0.5C", "(a) 0.5C", axs[0]), ("1C", "(b) 1C", axs[1]), ("1.5C", "(c) 1.5C", axs[2])]
+
+    for key, title, ax in panels:
+        res_dc1 = results_dc1[key]
+        ax.plot(res_dc1["Time [s]"].data, res_dc1["V_cell"].data, 'b--', linewidth=2.0, label="DC1 (Paten 2026)")
+
+        res_dfn = results_dfn[key]
+        ax.plot(res_dfn["Time [s]"].data, res_dfn["V_cell"].data, 'r:', linewidth=2.0, label="DFN (Doyle 1993)")
+
+        ax.set_title(title, fontsize=12, fontweight="bold")
+        ax.set_xlabel("Time [s]", fontsize=11)
+        ax.set_ylim(2.4, 4.3)
+        ax.grid(True, linestyle="--", alpha=0.6)
+        ax.legend(loc="lower left", fontsize=9)
+
+    axs[0].set_ylabel("Cell Voltage [V]", fontsize=11)
+    plt.tight_layout()
+    plt.show()
+
+
+# ==============================================================================
+# Main Orchestration
+# ==============================================================================
+
+def main() -> None:
     rates = {
         "0.5C": {"current": 2.5, "t_max": 7500},
         "1C":   {"current": 5.0, "t_max": 3800},
@@ -376,34 +414,7 @@ def main():
         print(f"Simulating {label} ({current}A) DFN discharge...")
         results_dfn[label] = engine_dfn.solve(protocol=prot_dfn, show_progress=False)
 
-    # Visual Reproduction Aligned with Fig. 8 (JES style)
-    fig, axs = plt.subplots(1, 3, figsize=(15, 5), sharey=True)
-    fig.suptitle(
-        "Reproduction of Figure 8: Experimental Cell Voltage vs DFN and DC1 Models\n"
-        "(Paten et al. 2026, J. Electrochem. Soc. 173 030503)",
-        fontsize=13, fontweight="bold"
-    )
-
-    panels = [("0.5C", "(a) 0.5C", axs[0]), ("1C", "(b) 1C", axs[1]), ("1.5C", "(c) 1.5C", axs[2])]
-
-    for key, title, ax in panels:
-        # DC1 prediction
-        res_dc1 = results_dc1[key]
-        ax.plot(res_dc1["Time [s]"].data, res_dc1["V_cell"].data, 'b--', linewidth=2.0, label="DC1 (Paten 2026)")
-
-        # DFN prediction
-        res_dfn = results_dfn[key]
-        ax.plot(res_dfn["Time [s]"].data, res_dfn["V_cell"].data, 'r:', linewidth=2.0, label="DFN (Doyle 1993)")
-
-        ax.set_title(title, fontsize=12, fontweight="bold")
-        ax.set_xlabel("Time [s]", fontsize=11)
-        ax.set_ylim(2.4, 4.3)
-        ax.grid(True, linestyle="--", alpha=0.6)
-        ax.legend(loc="lower left", fontsize=9)
-
-    axs[0].set_ylabel("Cell Voltage [V]", fontsize=11)
-    plt.tight_layout()
-    plt.show()
+    plot_results(results_dc1, results_dfn)
 
 
 if __name__ == "__main__":
