@@ -469,16 +469,44 @@ class StateSampler:
 class PiecewiseFluxStitcher:
     """
     Enforces flux conservation across piecewise regional interfaces by applying
-    a continuous harmonic mean at adjacent boundary faces:
-      N_harmonic = 2 * a * b / (|a| + |b|)
+    a distance-weighted harmonic mean at adjacent boundary faces:
+      F = 1 / (w_a / F_a + w_b / F_b),  w_a = d_a / (d_a + d_b)
     """
 
-    def __init__(self, topo: TopologyAnalyzer):
+    def __init__(self, topo: TopologyAnalyzer, layout: Any = None):
         self.topo = topo
+        self.layout = layout
 
-    def harmonic_mean(self, flux_a: Expr, flux_b: Expr) -> Expr:
-        """Emits a call to the stabilized harmonic mean helper for interfacial fluxes."""
-        return FuncCall("ion_flux_harmonic", [flux_a, flux_b])
+    def interface_weights(self, reg_left: Any, reg_right: Any, axis_name: str) -> Tuple[float, float]:
+        """Computes normalized half-cell distance fractions (w_left, w_right) at an interface."""
+        base_axis = self.topo.get_base_axis(axis_name)
+        parent_info = self.topo.domains.get(base_axis, {})
+        left_info = self.topo.domains.get(reg_left.domain_name, {})
+        p_bounds = parent_info.get("bounds")
+        l_bounds = left_info.get("bounds")
+        mesh_offs = getattr(self.layout, "mesh_offsets", {}).get(base_axis, {})
+        mesh_cache = getattr(self.layout, "mesh_cache", None)
+        if not p_bounds or not l_bounds or "w_centers" not in mesh_offs or not mesh_cache:
+            return 0.5, 0.5
+        l_phys = float(p_bounds[1] - p_bounds[0])
+        if l_phys <= 0.0:
+            return 0.5, 0.5
+        u_iface = (float(l_bounds[1]) - float(p_bounds[0])) / l_phys
+        c_off = mesh_offs["w_centers"]
+        idx_l = reg_left.end_idx - 1
+        idx_r = reg_right.start_idx
+        if idx_l < 0 or (c_off + idx_l) not in mesh_cache or (c_off + idx_r) not in mesh_cache:
+            return 0.5, 0.5
+        d_l = max(u_iface - float(mesh_cache[c_off + idx_l]), 1e-15)
+        d_r = max(float(mesh_cache[c_off + idx_r]) - u_iface, 1e-15)
+        total = d_l + d_r
+        return d_l / total, d_r / total
+
+    def harmonic_mean(self, flux_a: Expr, flux_b: Expr, w_a: float = 0.5, w_b: float = 0.5) -> Expr:
+        """Emits a call to the stabilized resistance-weighted harmonic mean helper."""
+        if abs(w_a - 0.5) < 1e-12 and abs(w_b - 0.5) < 1e-12:
+            return FuncCall("ion_flux_harmonic", [flux_a, flux_b])
+        return FuncCall("ion_flux_harmonic", [flux_a, flux_b, Literal(w_a), Literal(w_b)])
 
     def stitch_interfaces(
         self,
@@ -504,11 +532,21 @@ class PiecewiseFluxStitcher:
         for neighbor in (current_eq.regions or []):
             if neighbor.start_idx == end_idx and neighbor.div_flux:
                 neighbor_flux = lower_expr_fn(neighbor.div_flux, idx_mgr, axis_name, face="right", current_eq=current_eq)
-                right_flux = Ternary(is_at_right_boundary, self.harmonic_mean(right_flux, neighbor_flux), right_flux)
+                w_l, w_r = self.interface_weights(current_region, neighbor, axis_name)
+                right_flux = Ternary(
+                    is_at_right_boundary,
+                    self.harmonic_mean(right_flux, neighbor_flux, w_a=w_l, w_b=w_r),
+                    right_flux,
+                )
 
             if neighbor.end_idx == start_idx and neighbor.div_flux:
                 neighbor_flux = lower_expr_fn(neighbor.div_flux, idx_mgr, axis_name, face="left", current_eq=current_eq)
-                left_flux = Ternary(is_at_left_boundary, self.harmonic_mean(left_flux, neighbor_flux), left_flux)
+                w_l, w_r = self.interface_weights(neighbor, current_region, axis_name)
+                left_flux = Ternary(
+                    is_at_left_boundary,
+                    self.harmonic_mean(left_flux, neighbor_flux, w_a=w_r, w_b=w_l),
+                    left_flux,
+                )
 
         return right_flux, left_flux
 
@@ -851,7 +889,7 @@ class FVMDiscretizer:
         # Initialize modular subsystems
         self.metrics = MeshMetrics(layout, topo, self.dynamic_domain_bindings)
         self.sampler = StateSampler(layout, topo, self.dirichlet_bcs)
-        self.stitcher = PiecewiseFluxStitcher(topo)
+        self.stitcher = PiecewiseFluxStitcher(topo, layout)
         self.stencils = SpatialStencils(self.metrics, self.stitcher, topo, layout, self.neumann_bcs, discretizer=self)
         self.ale = AleKinematics(self.dynamic_domain_bindings, self.state_map, layout)
         self.quadrature = IntegralQuadrature(self.metrics, topo, layout, discretizer=self)
@@ -1204,13 +1242,19 @@ class FVMDiscretizer:
                 else_mgr = _narrow_else_bounds(idx_mgr, bnd_cond)
                 this_flux_bnd = self._dispatch(child, then_mgr, axis_name, face, current_eq)
                 nb_flux = self.lower_expr(neighbor.div_flux, then_mgr, axis_name, face=face, current_eq=current_eq)
+                if face == "right":
+                    w_l, w_r = self.stitcher.interface_weights(cr, neighbor, axis_name)
+                    w_a, w_b = w_l, w_r
+                else:
+                    w_l, w_r = self.stitcher.interface_weights(neighbor, cr, axis_name)
+                    w_a, w_b = w_r, w_l
                 fa_var = f"_fa_{self._cse_counter}"
                 fb_var = f"_fb_{self._cse_counter}"
                 self._cse_counter += 1
                 then_stmts = (
                     cse_var_stmts(fa_var, this_flux_bnd)
                     + cse_var_stmts(fb_var, nb_flux)
-                    + [Assign(Var(flux_var), self.stitcher.harmonic_mean(Var(fa_var), Var(fb_var)))]
+                    + [Assign(Var(flux_var), self.stitcher.harmonic_mean(Var(fa_var), Var(fb_var), w_a=w_a, w_b=w_b))]
                 )
                 if bnd_cond is True:
                     return [VarDecl("double", flux_var, Literal(0.0))] + then_stmts

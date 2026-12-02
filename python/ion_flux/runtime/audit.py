@@ -134,7 +134,9 @@ class SolverAuditReport:
             ic = self.static_audit["ic_health"]
             ic_st = "PASS" if ic.get("ic_converged", False) else "FAIL"
             print(f"  [{ic_st:<4}] Algebraic Root Snap       Converged: {ic.get('ic_converged')}, iters: {ic.get('ic_iters')}")
-            print(f"         Pre-snap max res: {ic.get('pre_snap_alg_max_res', 0.0):.1e} -> Post-snap: {ic.get('ic_final_max_res', 0.0):.1e}")
+            scaled_post = ic.get("ic_final_scaled_res")
+            scaled_str = f" (row-scaled: {scaled_post:.1e})" if scaled_post is not None else ""
+            print(f"         Pre-snap max res: {ic.get('pre_snap_alg_max_res', 0.0):.1e} -> Post-snap: {ic.get('ic_final_max_res', 0.0):.1e}{scaled_str}")
             if ic.get("max_snap_state"):
                 print(f"         Max state delta: {ic.get('max_snap_state')} ({ic.get('max_snap_delta', 0.0):.3e})")
             j_max = ic.get("init_jac_max", 0.0)

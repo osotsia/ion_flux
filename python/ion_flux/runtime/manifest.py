@@ -194,7 +194,7 @@ class ExecutableManifest:
         return manifest
 
 
-COMPILER_CACHE_VERSION = "2026.04.v11"
+COMPILER_CACHE_VERSION = "2026.04.v12"
 
 
 def _compute_ast_fingerprint(ast_payload: Dict[str, Any], layout: MemoryLayout, target: str, jacobian_bandwidth: Optional[int], audit_compiler: bool = False) -> str:
@@ -310,9 +310,20 @@ def run_native_static_audit(
                 if off <= max_idx < off + sz:
                     max_state_name = f"{s_name}[{max_idx - off}]" if sz > 1 else s_name
                     break
+            res_post = np.asarray(manifest.evaluate_residual(y_snapped.tolist(), ydot0, params), dtype=np.float64)
+            r_j, _, v_j = manifest.evaluate_jacobian_triplets(y_snapped.tolist(), ydot0, 0.0, params)
+            row_max = np.ones(n, dtype=np.float64)
+            if v_j:
+                np.maximum.at(row_max, np.asarray(r_j, dtype=np.intp), np.abs(np.asarray(v_j, dtype=np.float64)))
+            row_scales = 1.0 / row_max
+            ic_final_scaled_res = (
+                float(np.max(np.abs(res_post[alg_mask]) * row_scales[alg_mask]))
+                if np.any(alg_mask) else 0.0
+            )
             ic_info.update({
                 "ic_converged": bool(diag.get("ic_converged", True)),
                 "ic_final_max_res": float(diag.get("ic_final_max_res", 0.0)),
+                "ic_final_scaled_res": ic_final_scaled_res,
                 "ic_iters": int(diag.get("ic_iters", 0)),
                 "max_snap_delta": float(delta[max_idx]) if n > 0 else 0.0,
                 "max_snap_state": max_state_name,

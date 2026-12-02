@@ -19,10 +19,10 @@ TEMPLATE = """
 
 {% if has_clamp %}#define CLAMP(idx, bound) (std::max(0, std::min((int)(idx), (int)(bound) - 1)))
 {% endif %}{% if has_harmonic %}
-static inline double ion_flux_harmonic(double a, double b) {
+static inline double ion_flux_harmonic(double a, double b, double w_a = 0.5, double w_b = 0.5) {
     const double abs_a = std::abs(a);
     const double abs_b = std::abs(b);
-    return (a * abs_b + b * abs_a + 5e-31 * (a + b)) / (abs_a + abs_b + 1e-30);
+    return (a * abs_b + b * abs_a + 5e-31 * (a + b)) / (2.0 * (w_a * abs_b + w_b * abs_a) + 1e-30);
 }
 {% endif %}{% if constants_body %}
 {{ constants_body }}
