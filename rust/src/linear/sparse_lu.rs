@@ -73,8 +73,8 @@ impl NativeSparseLuSolver {
 
         for &(r, _, val) in &self.triplets {
             let abs_val = val.abs();
-            if abs_val.is_nan() {
-                return Err("NaN detected in Jacobian".to_string());
+            if !val.is_finite() {
+                return Err("Non-finite value detected in Jacobian".to_string());
             }
             if abs_val > self.row_scales[r] {
                 self.row_scales[r] = abs_val;

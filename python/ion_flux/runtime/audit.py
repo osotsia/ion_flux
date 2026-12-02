@@ -164,7 +164,8 @@ class SolverAuditReport:
             elif "relative_l2_error" in sun_chk:
                 print(f"  [{sun_st:<4}] Native vs. SUNDIALS IDA   Relative L2 error = {sun_chk.get('relative_l2_error', 0.0):.1e}")
             else:
-                print(f"  [{sun_st:<4}] Native vs. SUNDIALS IDA   {sun_chk.get('note', 'Compared cleanly')}")
+                detail = sun_chk.get("note") or sun_chk.get("reason") or "Compared cleanly"
+                print(f"  [{sun_st:<4}] Native vs. SUNDIALS IDA   {detail}")
         else:
             print(f"  [SKIP] Native vs. SUNDIALS IDA   {sun_chk.get('reason', 'N/A')}")
 

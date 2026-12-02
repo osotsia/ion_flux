@@ -281,13 +281,8 @@ def plot_results(plot_data: List[Dict[str, Any]], scan_rates_mV: List[int]) -> N
     engine = res_obj.engine
     peak_idx = np.argmin(res_obj["I_CV_uA"].data)
     
-    # 1. Extract the exact normalized node centers from the engine's memory cache
-    # and scale them by the physical domain length (2e-3 meters = 2000 um)
-    n_nodes = 200
-    centers_offset = engine.layout.mesh_offsets["x"]["w_centers"]
-    x_exact_um = np.array([
-        engine.layout.mesh_cache[centers_offset + i] for i in range(n_nodes)
-    ]) * 2000.0
+    # 1. Extract the exact physical node centers directly from the engine's layout
+    x_exact_um = engine.layout.get_coordinates("x") * 1e6
     
     # 2. Extract the full concentration profiles
     c_ox = res_obj["c_ox"].data[peak_idx, :]

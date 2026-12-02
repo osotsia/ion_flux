@@ -10,7 +10,9 @@ use crate::stepper::problem::{CprData, Problem, SolverConfig};
 use crate::stepper::state::{Checkpoint, TimeStepper};
 use crate::control::sequence::{run_sequence, SolverError};
 use crate::api::batch_dispatcher::{RawProtocolStep, parse_protocol_steps};
+use crate::diagnostics::Diagnostics;
 use crate::linear::jacobian::assemble_triplets;
+use crate::linear::sparse_lu::NativeSparseLuSolver;
 use crate::vendor::sundials::sys::*;
 
 pub struct SundialsUserData {
@@ -190,27 +192,95 @@ impl SundialsHandle {
     
     pub fn calc_algebraic_roots(&mut self) -> PyResult<()> {
         let max_iters = 50;
-        for _ in 0..max_iters {
-            let mut res = vec![0.0; self.n];
-            unsafe { (self.user_data.res_fn)(self._y_data.as_ptr(), self._yp_data.as_ptr(), self.user_data.p.as_ptr(), self.user_data.m.as_ptr(), res.as_mut_ptr()); }
+        let mut res = vec![0.0; self.n];
+        let mut dy = vec![0.0; self.n];
+        let mut lu = NativeSparseLuSolver::new(self.n, 0);
+        let mut diag = Diagnostics::new(self.n);
+        let mut prev_max_res = f64::INFINITY;
+        let mut active_row_scales: Option<Vec<f64>> = None;
+
+        for iter in 0..max_iters {
+            unsafe {
+                (self.user_data.res_fn)(
+                    self._y_data.as_ptr(),
+                    self._yp_data.as_ptr(),
+                    self.user_data.p.as_ptr(),
+                    self.user_data.m.as_ptr(),
+                    res.as_mut_ptr(),
+                );
+            }
 
             let mut max_res = 0.0_f64;
-            for i in 0..self.n { if self._id_data[i] < 0.5 && res[i].abs() > max_res { max_res = res[i].abs(); } }
-            if max_res < 1e-8 { break; }
-
-            assemble_triplets(
-                self.n, &self._y_data, &self._yp_data, &self.user_data.p, &self.user_data.m, 0.0,
-                self.user_data.jvp_fn, self.user_data.vjp_fn, &mut self.user_data.triplets, &self.user_data.cpr, &self._id_data 
-            );
-
-            for &(r, c, val) in &self.user_data.triplets {
-                if r == c && self._id_data[r] < 0.5 { 
-                    if val.abs() > 1e-12 {
-                        let mut step: f64 = -res[r] / val;
-                        if step.abs() > 0.1_f64 { step = step.signum() * 0.1_f64; } 
-                        self._y_data[r] += step * 0.5; 
+            let mut max_scaled_res = 0.0_f64;
+            for i in 0..self.n {
+                if self._id_data[i] < 0.5 {
+                    let r = res[i].abs();
+                    if !r.is_finite() {
+                        max_res = f64::NAN;
+                        break;
                     }
+                    max_res = max_res.max(r);
+                    let scale = active_row_scales
+                        .as_ref()
+                        .and_then(|s| s.get(i).copied())
+                        .unwrap_or(1.0);
+                    max_scaled_res = max_scaled_res.max(r * scale);
                 }
+            }
+            if !max_res.is_finite() {
+                break;
+            }
+            let metric = if active_row_scales.is_some() { max_scaled_res } else { max_res };
+            if metric < 1e-8 {
+                break;
+            }
+
+            let needs_refactor = iter == 0 || max_res >= prev_max_res * 0.7;
+            prev_max_res = max_res;
+            if needs_refactor {
+                assemble_triplets(
+                    self.n,
+                    &self._y_data,
+                    &self._yp_data,
+                    &self.user_data.p,
+                    &self.user_data.m,
+                    0.0,
+                    self.user_data.jvp_fn,
+                    self.user_data.vjp_fn,
+                    &mut lu.triplets,
+                    &self.user_data.cpr,
+                    &self._id_data,
+                );
+                if lu.factorize_from_triplets(&mut diag).is_err() {
+                    break;
+                }
+                active_row_scales = Some(lu.row_scales.clone());
+            }
+
+            for i in 0..self.n {
+                dy[i] = if self._id_data[i] > 0.5 { 0.0 } else { -res[i] };
+            }
+            if lu.solve(&mut dy, &mut diag).is_err() {
+                break;
+            }
+
+            let mut max_step = 0.0_f64;
+            for i in 0..self.n {
+                if self._id_data[i] < 0.5 {
+                    let mut step = dy[i];
+                    if !step.is_finite() {
+                        max_step = f64::INFINITY;
+                        break;
+                    }
+                    if step.abs() > 0.1_f64 {
+                        step = step.signum() * 0.1_f64;
+                    }
+                    self._y_data[i] += step * 0.8;
+                    max_step = max_step.max(step.abs());
+                }
+            }
+            if !max_step.is_finite() || max_step < 1e-14 {
+                break;
             }
         }
 

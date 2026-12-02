@@ -118,8 +118,8 @@ def plot_results(res: Any) -> None:
     ax1.grid(True, linestyle="--", alpha=0.6)
 
     # Extract the final spatial solid potentials across the macro axes
-    x_n = np.linspace(0, 40, 10)
-    x_p = np.linspace(60, 100, 10)
+    x_n = res.engine.layout.get_coordinates("x_n") * 1e6
+    x_p = res.engine.layout.get_coordinates("x_p") * 1e6
     ax2.plot(x_n, res["phi_s_n"].data[-1], marker='o', label="Anode $\\Phi_s$", color="tab:blue")
     ax2.plot(x_p, res["phi_s_p"].data[-1], marker='s', label="Cathode $\\Phi_s$", color="tab:orange")
     ax2.set(xlabel="Position [µm]", ylabel="Solid Potential [V]", title="Final Solid Potentials")

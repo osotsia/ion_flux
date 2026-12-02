@@ -107,6 +107,33 @@ class Compiler:
         for eq in math_sys.equations:
             by_state.setdefault(eq.state_name, []).append(eq)
 
+        # Propagate Dirichlet gauge anchoring across coupled spatial DAE states
+        spatial_dae_states = set()
+        state_deps: Dict[str, set] = {}
+        for s_name, eqs in by_state.items():
+            dom = state_domain_map.get(s_name, "")
+            if not dom:
+                continue
+            is_sp = any(any_math(e.lhs, _is_spatial_node) or any_math(e.rhs, _is_spatial_node) for e in eqs)
+            is_d = not any(has_time_derivative(e.lhs) or has_time_derivative(e.rhs) for e in eqs)
+            if is_sp and is_d:
+                spatial_dae_states.add(s_name)
+                deps = set()
+                for e in eqs:
+                    deps.update(extract_math_state_names(e.lhs))
+                    deps.update(extract_math_state_names(e.rhs))
+                deps.discard(s_name)
+                state_deps[s_name] = deps
+
+        anchored_daes = {s for s in spatial_dae_states if math_sys.dirichlet_bcs.get(s)}
+        changed = True
+        while changed:
+            changed = False
+            for s in spatial_dae_states:
+                if s not in anchored_daes and (state_deps.get(s, set()) & anchored_daes):
+                    anchored_daes.add(s)
+                    changed = True
+
         ledger: List[Dict[str, Any]] = []
         for s_name, eqs in by_state.items():
             dom = state_domain_map.get(s_name, "")
@@ -198,7 +225,7 @@ class Compiler:
                 "is_spatial": is_spatial,
                 "faces": faces,
                 "implicit_zero_flux_faces": implicit_faces,
-                "missing_gauge_anchor": is_spatial and is_dae and ("left" not in dirichlet and "right" not in dirichlet),
+                "missing_gauge_anchor": is_spatial and is_dae and (s_name not in anchored_daes),
             })
 
         return ledger

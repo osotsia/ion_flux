@@ -87,7 +87,9 @@ class ThermalDFN(fx.PDE):
     V_cell = fx.State(domain=None, name="V_cell")    # 0D Terminal Voltage
     i_app = fx.State(domain=None, name="i_app")      # 0D Terminal Current
     T_cell = fx.State(domain=None, name="T_cell")    # 0D Lumped Cell Temperature
-    
+
+    T_amb = fx.Parameter(default=298.15, name="T_amb")
+
     terminal = fx.Terminal(current=i_app, voltage=V_cell)
 
     # Observables for spatial reaction diagnostics
@@ -127,11 +129,21 @@ class ThermalDFN(fx.PDE):
         # =====================================================================
         # 5. State Extraction & Interpolation Boundaries
         # =====================================================================
-        c_surf_n = fx.clamp(self.c_s_n.boundary("right", domain=self.r_n), lower=10.0, upper=c_max_n - 10.0)
-        c_surf_p = fx.clamp(self.c_s_p.boundary("right", domain=self.r_p), lower=10.0, upper=c_max_p - 10.0)
-        
-        x_n = fx.clamp(c_surf_n / c_max_n, lower=1e-4, upper=0.9999)
-        x_p = fx.clamp(c_surf_p / c_max_p, lower=1e-4, upper=0.9999)
+        c_surf_n_raw = self.c_s_n.boundary("right", domain=self.r_n)
+        c_surf_p_raw = self.c_s_p.boundary("right", domain=self.r_p)
+
+        x_n = fx.clamp(c_surf_n_raw / c_max_n, lower=1e-4, upper=0.9999)
+        x_p = fx.clamp(c_surf_p_raw / c_max_p, lower=1e-4, upper=0.9999)
+
+        # C^inf-smooth positive floor avoids derivative discontinuities at depletion/saturation
+        def smooth_pos(z):
+            delta = 4.0e-6
+            return 0.5 * (z + fx.sqrt(z * z + delta * delta)) + 1.0e-9
+
+        x_n_pos = smooth_pos(c_surf_n_raw / c_max_n)
+        x_n_rem = smooth_pos(1.0 - c_surf_n_raw / c_max_n)
+        x_p_pos = smooth_pos(c_surf_p_raw / c_max_p)
+        x_p_rem = smooth_pos(1.0 - c_surf_p_raw / c_max_p)
         ce_safe = fx.clamp(self.c_e, lower=10.0, upper=5000.0)
         
         # =====================================================================
@@ -154,8 +166,8 @@ class ThermalDFN(fx.PDE):
         # =====================================================================
         # 7. Kinetics: Butler-Volmer & Exchange Current (Eq. 13 & 14)
         # =====================================================================
-        i0_n = 2.668 * (1.0 - x_n)**0.208 * x_n**0.792 * (ce_safe / 1000.0)**0.208 * arrh(40000.0)
-        i0_p = 5.028 * (1.0 - x_p)**0.570 * x_p**0.430 * (ce_safe / 1000.0)**0.570 * arrh(24010.0)
+        i0_n = 2.668 * x_n_rem**0.208 * x_n_pos**0.792 * (ce_safe / 1000.0)**0.208 * arrh(40000.0)
+        i0_p = 5.028 * x_p_rem**0.570 * x_p_pos**0.430 * (ce_safe / 1000.0)**0.570 * arrh(24010.0)
         
         eta_n = self.phi_s_n - self.phi_e - U_n
         eta_p = self.phi_s_p - self.phi_e - U_p
@@ -164,12 +176,16 @@ class ThermalDFN(fx.PDE):
         alpha_n, alpha_p = 0.792, 0.43
         F_RT = F / (R_const * T_safe)
         
-        # Bound overpotentials to prevent exponential overflow during early Newton iterations
-        eta_n_safe = fx.clamp(eta_n, lower=-0.5, upper=0.5)
-        eta_p_safe = fx.clamp(eta_p, lower=-0.5, upper=0.5)
-        
-        j_n = a_n * i0_n * (fx.exp(alpha_n * F_RT * eta_n_safe) - fx.exp(-(1.0 - alpha_n) * F_RT * eta_n_safe))
-        j_p = a_p * i0_p * (fx.exp(alpha_p * F_RT * eta_p_safe) - fx.exp(-(1.0 - alpha_p) * F_RT * eta_p_safe))
+        # C1-smooth linear continuation above x_max prevents exp overflow without zeroing dJ/dphi
+        def exp_safe(x):
+            x_max = 12.0
+            e_max = math.exp(x_max)
+            x_upper = fx.min(x, x_max)
+            x_clamped = fx.max(x_upper, -20.0)
+            return fx.exp(x_clamped) + e_max * (x - x_upper)
+
+        j_n = a_n * i0_n * (exp_safe(alpha_n * F_RT * eta_n) - exp_safe(-(1.0 - alpha_n) * F_RT * eta_n))
+        j_p = a_p * i0_p * (exp_safe(alpha_p * F_RT * eta_p) - exp_safe(-(1.0 - alpha_p) * F_RT * eta_p))
 
         # =====================================================================
         # 8. Solid Transport: Stoichiometry-Dependent Diffusion (Eq. 10)
@@ -250,18 +266,20 @@ class ThermalDFN(fx.PDE):
         Q_rev_area = fx.integral(j_n * T_safe * dUdT_n, over=self.x_n) + fx.integral(j_p * T_safe * dUdT_p, over=self.x_p)
         Q_irr_area = -i_den * self.V_cell - fx.integral(j_n * U_n, over=self.x_n) - fx.integral(j_p * U_p, over=self.x_p)
         
+        # Normalize over the 5-layer repeat unit (Fig. 2: L_n + L_s + L_p + 0.5*L_Cu + 0.5*L_Al = 186.8 um)
+        L_stack = MeshConfig.L_cell + 0.5 * (12.0e-6 + 16.0e-6)
+        V_cell_total = 2.42e-5
+        A_cool_cell = 5.31e-3
         Q_total_area = Q_irr_area + Q_rev_area
-        Q_vol = Q_total_area / MeshConfig.L_cell
+        Q_vol = Q_total_area / L_stack
         Q_vol_safe = fx.clamp(Q_vol, lower=-1e8, upper=1e8)
+
+        # Convective Newton Cooling (Tuned to h=15.0 W/(m^2 K) per Section 1.3.4)
+        h_cool = 15.0
+        Q_cool_vol = h_cool * (A_cool_cell / V_cell_total) * (self.T_cell - self.T_amb)
         
-        # Convective Newton Cooling
-        # Effective Cell Area (5.31e-3) / Volume (2.42e-5) = ~219.42 m^-1 (Table 8)
-        # (Tuned to h=15.0 per Section 1.3.4)
-        h_cool = 15.0 
-        Q_cool_vol = h_cool * 219.42 * (self.T_cell - T_ref)
-        
-        # Lumped Volumetric Heat Capacity (rho * Cp = 2682 * 866 = 2.3226e6 J / m^3 K)
-        rho_cp = 2.3226e6 
+        # 5-layer thickness-weighted volumetric heat capacity over L_stack = 186.8 um (Table 7)
+        rho_cp = 2.4686e6
 
         return {
             "equations": {
@@ -306,8 +324,8 @@ class ThermalDFN(fx.PDE):
                 self.phi_s_p: 4.07,
                 self.c_s_n: 28866.0,  
                 self.c_s_p: 13975.0,
-                self.T_cell: 298.15,
-                self.V_cell: 4.173,    
+                self.T_cell: self.T_amb,
+                self.V_cell: 4.173,
                 self.i_app: 0.0
             },
             "observables": {
@@ -361,12 +379,13 @@ def plot_results(results: Dict[str, Any]) -> None:
     """Renders macro voltage/temperature validation and 2C spatial diagnostics."""
     res_2c = results["2C"]
     t_2c = res_2c["Time [s]"].data
-    mask_discharge = res_2c["i_app"].data > 0.1
-    t_discharge = t_2c[mask_discharge]
+    dis_idxs = np.flatnonzero(res_2c["i_app"].data > 0.1)
+    t_discharge = t_2c[dis_idxs]
+    t_dis_rel = t_discharge - t_discharge[0]
 
-    idx_10 = np.searchsorted(t_discharge, t_discharge[-1] * 0.10)
-    idx_50 = np.searchsorted(t_discharge, t_discharge[-1] * 0.50)
-    idx_90 = np.searchsorted(t_discharge, t_discharge[-1] * 0.90)
+    idx_10 = int(dis_idxs[min(np.searchsorted(t_dis_rel, t_dis_rel[-1] * 0.10), len(dis_idxs) - 1)])
+    idx_50 = int(dis_idxs[min(np.searchsorted(t_dis_rel, t_dis_rel[-1] * 0.50), len(dis_idxs) - 1)])
+    idx_90 = int(dis_idxs[min(np.searchsorted(t_dis_rel, t_dis_rel[-1] * 0.90), len(dis_idxs) - 1)])
     dod_indices = [idx_10, idx_50, idx_90]
     dod_labels = ["10% DoD", "50% DoD", "90% DoD"]
     colors = ["tab:blue", "tab:orange", "tab:red"]
@@ -386,10 +405,11 @@ def plot_results(results: Dict[str, Any]) -> None:
     axs[0, 1].set(title="Lumped Temperature Profiles (Rep: Fig 15)", xlabel="Time [s]", ylabel="Temperature [°C]")
 
     # --- Rows 1 & 2: Spatial Diagnostics (2C Discharge) ---
-    x_cell = np.linspace(0, MeshConfig.L_cell * 1e6, MeshConfig.res_cell)
-    x_anode = np.linspace(0, MeshConfig.L_n * 1e6, MeshConfig.res_n)
-    x_cathode = np.linspace((MeshConfig.L_n + MeshConfig.L_s) * 1e6, MeshConfig.L_cell * 1e6, MeshConfig.res_p)
-    r_p_arr = np.linspace(0, MeshConfig.R_p * 1e6, MeshConfig.res_r_p)
+    layout = res_2c.engine.layout
+    x_cell = layout.get_coordinates("cell") * 1e6
+    x_anode = layout.get_coordinates("x_n") * 1e6
+    x_cathode = layout.get_coordinates("x_p") * 1e6
+    r_p_arr = layout.get_coordinates("r_p") * 1e6
 
     sep_start = MeshConfig.L_n * 1e6
     sep_end = (MeshConfig.L_n + MeshConfig.L_s) * 1e6

@@ -267,9 +267,10 @@ class Chen2020_DFN(fx.PDE):
 
 def plot_results(results: Dict[str, Any]) -> None:
     """Renders macro discharge validation and internal micro-scale diagnostics."""
-    x_cell = np.linspace(0, 172.8, 72)
-    x_anode = np.linspace(0, 85.2, 35)
-    r_cathode = np.linspace(0, 5.22, 15)
+    layout = next(iter(results.values())).engine.layout
+    x_cell = layout.get_coordinates("cell") * 1e6
+    x_anode = layout.get_coordinates("x_n") * 1e6
+    r_cathode = layout.get_coordinates("r_p") * 1e6
 
     fig, axs = plt.subplots(2, 2, figsize=(14, 10))
     fig.suptitle("Chen et al. (2020) - P2D DFN: Macro & Micro Diagnostics", fontsize=15, fontweight="bold")

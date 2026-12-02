@@ -1,4 +1,5 @@
 import math
+import numpy as np
 from typing import List, Dict, Tuple, Any, Set
 from ion_flux.compiler._1_frontend.core import State, Parameter, Observable
 
@@ -41,6 +42,8 @@ class MemoryLayout:
                     "bounds": [float(reg.bounds[0]), float(reg.bounds[1])],
                     "resolution": int(reg.resolution),
                     "coord_sys": reg.coord_sys,
+                    "parent": root_d.name,
+                    "start_idx": int(getattr(reg, "start_idx", 0)),
                 }
         for d in unstructured_domains:
             info[d.name] = {
@@ -277,6 +280,27 @@ class MemoryLayout:
 
     def get_param_offset(self, name: str) -> int:
         return self.param_offsets[name][0]
+
+    def get_coordinates(self, domain_name: str) -> np.ndarray:
+        """Returns physical FVM cell-center coordinates for a structured domain or sub-region."""
+        if domain_name not in self.domain_info:
+            raise KeyError(f"Unknown domain '{domain_name}'.")
+        info = self.domain_info[domain_name]
+        if info.get("coord_sys") == "unstructured":
+            raise ValueError(f"Unstructured domain '{domain_name}' does not have 1D FVM center coordinates.")
+
+        root_name = info.get("parent", domain_name)
+        root_info = self.domain_info[root_name]
+        bounds = root_info["bounds"]
+        l_phys = bounds[1] - bounds[0]
+        start_idx = int(info.get("start_idx", 0))
+        res = int(info["resolution"])
+
+        centers_off = self.mesh_offsets[root_name]["w_centers"]
+        return np.array(
+            [bounds[0] + l_phys * self.mesh_cache[centers_off + start_idx + i] for i in range(res)],
+            dtype=np.float64,
+        )
 
     def get_mesh_data(self) -> List[float]:
         """Exposes the contiguous flat-array block to pass across the Rust C-ABI pointer."""

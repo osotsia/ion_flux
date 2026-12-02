@@ -86,10 +86,10 @@ def plot_results(res: Any) -> None:
     ax1.grid(True, linestyle="--", alpha=0.6)
 
     # Extract the internal solid concentrations at the end of the discharge step
-    discharge_end_idx = np.searchsorted(t_hours, 1.0) - 1  # Roughly 1 hour mark
-    r_n = np.linspace(0, 10, 15)
-    r_p = np.linspace(0, 10, 15)
-
+    discharge_end_idx = np.searchsorted(t_hours, 1.0) - 1 # Roughly 1 hour mark
+    r_n = res.engine.layout.get_coordinates("r_n") * 1e6
+    r_p = res.engine.layout.get_coordinates("r_p") * 1e6
+    
     ax2.plot(r_n, res["c_s_n"].data[discharge_end_idx], label="Anode $c_s$", color="tab:orange", linewidth=2)
     ax2.plot(r_p, res["c_s_p"].data[discharge_end_idx], label="Cathode $c_s$", color="tab:green", linewidth=2)
     ax2.set(xlabel="Radius [µm] (0 = Core)", ylabel="Concentration [mol/m³]", title="End of Discharge Concentrations")
