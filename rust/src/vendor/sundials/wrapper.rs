@@ -8,7 +8,9 @@ use crate::ffi::callbacks::{Callbacks, NativeIcFn};
 use crate::stepper::problem::{CprData, Problem, SolverConfig};
 use crate::stepper::state::{Checkpoint, TimeStepper};
 use crate::control::sequence::{run_sequence, SolverError};
-use crate::api::batch_dispatcher::{RawProtocolStep, parse_protocol_steps};
+use crate::api::ffi_types::{
+    CprInput, ModelSpecInput, ProtocolStepInput, SolverOptionsInput, parse_protocol_inputs,
+};
 use crate::diagnostics::{Diagnostics, print_progress};
 use crate::linear::jacobian::assemble_triplets;
 use crate::linear::solver::LinearSolver;
@@ -89,77 +91,29 @@ pub struct SundialsHandle {
 #[pymethods]
 impl SundialsHandle {
     #[new]
-    #[pyo3(signature = (
-        lib_path, n, y0, ydot0, id, p, m, n_obs,
-        cpr_seeds, cpr_ptrs, cpr_rows, cpr_cols, cpr_dense,
-        rel_tol=None, abs_tol=None
-    ))]
+    #[pyo3(signature = (lib_path, model_spec, p, cpr, options=None))]
     pub fn new(
-        lib_path: String, n: usize, mut y0: Vec<f64>, mut ydot0: Vec<f64>, mut id: Vec<f64>, 
-        p: Vec<f64>, m: Vec<f64>, n_obs: usize, 
-        cpr_seeds: Vec<Vec<f64>>, cpr_ptrs: Vec<usize>, cpr_rows: Vec<usize>, cpr_cols: Vec<usize>, cpr_dense: Vec<usize>,
-        rel_tol: Option<f64>, abs_tol: Option<f64>
+        lib_path: String,
+        model_spec: ModelSpecInput,
+        p: Vec<f64>,
+        cpr: CprInput,
+        options: Option<SolverOptionsInput>,
     ) -> PyResult<Self> {
-        let lib = unsafe {
-            libloading::Library::new(&lib_path).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?
-        };
-        let fns = Callbacks::from_lib(&lib).map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
-        
-        let cpr = CprData { color_seeds: cpr_seeds, color_ptrs: cpr_ptrs, color_rows: cpr_rows, color_cols: cpr_cols, dense_rows: cpr_dense };
-        let sunctx = unsafe { get_safe_sundials_context() };
-        
-        let y_vec = unsafe { N_VMake_Serial(n as i64, y0.as_mut_ptr(), sunctx) };
-        let yp_vec = unsafe { N_VMake_Serial(n as i64, ydot0.as_mut_ptr(), sunctx) };
-        let id_vec = unsafe { N_VMake_Serial(n as i64, id.as_mut_ptr(), sunctx) }; 
-        
-        let ida_mem = unsafe { IDACreate(sunctx) };
-        
-        let mut triplets = Vec::with_capacity(n * 50);
-        assemble_triplets(n, &y0, &ydot0, &p, &m, 1.0, fns.jvp_fn, fns.vjp_fn, &mut triplets, &cpr, &id);
-        
-        let mut actual_bw: isize = 0;
-        for &(r, c, _) in &triplets {
-            let dist: isize = (r as isize - c as isize).abs();
-            if dist > actual_bw { actual_bw = dist; }
-        }
-        let is_banded = actual_bw < (n as isize) / 2;
-        let sun_bw = actual_bw;
-        
-        let user_data = Box::new(SundialsUserData { 
-            fns, p, m, cpr, triplets, is_banded, sun_bw, n, id: id.clone()
-        });
-        
-        unsafe {
-            IDAInit(ida_mem, Some(ida_res_callback), 0.0, y_vec, yp_vec);
-            IDASStolerances(ida_mem, rel_tol.unwrap_or(1e-6), abs_tol.unwrap_or(1e-8));
-            IDASetSuppressAlg(ida_mem, 1);
-            IDASetUserData(ida_mem, &*user_data as *const _ as *mut c_void);
-            IDASetId(ida_mem, id_vec);
-            IDASetMaxNumSteps(ida_mem, 15000);
-        }
-        
-        let (a_mat, ls) = if is_banded {
-            let a = unsafe { SUNBandMatrix(n as i64, sun_bw as i64, sun_bw as i64, sunctx) };
-            let l = unsafe { SUNLinSol_Band(y_vec, a, sunctx) };
-            (a, l)
-        } else {
-            let a = unsafe { SUNDenseMatrix(n as i64, n as i64, sunctx) };
-            let l = unsafe { SUNLinSol_Dense(y_vec, a, sunctx) };
-            (a, l)
-        };
-        
-        unsafe {
-            IDASetLinearSolver(ida_mem, ls, a_mat);
-            IDASetJacFn(ida_mem, Some(ida_jac_callback));
-        }
-        
-        let mut handle = SundialsHandle {
-            _lib: lib, ida_mem, y_vec, yp_vec, id_vec, sunctx, a_mat, ls, user_data,
-            n, t: 0.0, n_obs, _y_data: y0, _yp_data: ydot0, _id_data: id
-        };
-        
-        handle.calc_algebraic_roots()?;
-        Ok(handle)
+        let opts = options.unwrap_or_default();
+        let n = model_spec.y0.len();
+        Self::from_parts(
+            lib_path,
+            n,
+            model_spec.y0,
+            model_spec.ydot0,
+            model_spec.id,
+            p,
+            model_spec.m_list,
+            model_spec.n_obs,
+            cpr.into(),
+            opts.rel_tol,
+            opts.abs_tol,
+        )
     }
     
     pub fn step(&mut self, dt: f64) -> PyResult<()> {
@@ -227,6 +181,80 @@ impl SundialsHandle {
 }
 
 impl SundialsHandle {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_parts(
+        lib_path: String,
+        n: usize,
+        mut y0: Vec<f64>,
+        mut ydot0: Vec<f64>,
+        mut id: Vec<f64>,
+        p: Vec<f64>,
+        m: Vec<f64>,
+        n_obs: usize,
+        cpr: CprData,
+        rel_tol: Option<f64>,
+        abs_tol: Option<f64>,
+    ) -> PyResult<Self> {
+        let lib = unsafe {
+            libloading::Library::new(&lib_path).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?
+        };
+        let fns = Callbacks::from_lib(&lib).map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+        let sunctx = unsafe { get_safe_sundials_context() };
+
+        let y_vec = unsafe { N_VMake_Serial(n as i64, y0.as_mut_ptr(), sunctx) };
+        let yp_vec = unsafe { N_VMake_Serial(n as i64, ydot0.as_mut_ptr(), sunctx) };
+        let id_vec = unsafe { N_VMake_Serial(n as i64, id.as_mut_ptr(), sunctx) };
+
+        let ida_mem = unsafe { IDACreate(sunctx) };
+
+        let mut triplets = Vec::with_capacity(n * 50);
+        assemble_triplets(n, &y0, &ydot0, &p, &m, 1.0, fns.jvp_fn, fns.vjp_fn, &mut triplets, &cpr, &id);
+
+        let mut actual_bw: isize = 0;
+        for &(r, c, _) in &triplets {
+            let dist: isize = (r as isize - c as isize).abs();
+            if dist > actual_bw { actual_bw = dist; }
+        }
+        let is_banded = actual_bw < (n as isize) / 2;
+        let sun_bw = actual_bw;
+
+        let user_data = Box::new(SundialsUserData {
+            fns, p, m, cpr, triplets, is_banded, sun_bw, n, id: id.clone()
+        });
+
+        unsafe {
+            IDAInit(ida_mem, Some(ida_res_callback), 0.0, y_vec, yp_vec);
+            IDASStolerances(ida_mem, rel_tol.unwrap_or(1e-6), abs_tol.unwrap_or(1e-8));
+            IDASetSuppressAlg(ida_mem, 1);
+            IDASetUserData(ida_mem, &*user_data as *const _ as *mut c_void);
+            IDASetId(ida_mem, id_vec);
+            IDASetMaxNumSteps(ida_mem, 15000);
+        }
+
+        let (a_mat, ls) = if is_banded {
+            let a = unsafe { SUNBandMatrix(n as i64, sun_bw as i64, sun_bw as i64, sunctx) };
+            let l = unsafe { SUNLinSol_Band(y_vec, a, sunctx) };
+            (a, l)
+        } else {
+            let a = unsafe { SUNDenseMatrix(n as i64, n as i64, sunctx) };
+            let l = unsafe { SUNLinSol_Dense(y_vec, a, sunctx) };
+            (a, l)
+        };
+
+        unsafe {
+            IDASetLinearSolver(ida_mem, ls, a_mat);
+            IDASetJacFn(ida_mem, Some(ida_jac_callback));
+        }
+
+        let mut handle = SundialsHandle {
+            _lib: lib, ida_mem, y_vec, yp_vec, id_vec, sunctx, a_mat, ls, user_data,
+            n, t: 0.0, n_obs, _y_data: y0, _yp_data: ydot0, _id_data: id
+        };
+
+        handle.calc_algebraic_roots()?;
+        Ok(handle)
+    }
+
     pub fn get_observables(&mut self, obs: &mut [f64]) -> PyResult<()> {
         if let Some(f) = self.user_data.fns.obs_fn {
             unsafe { f(self._y_data.as_ptr(), self._yp_data.as_ptr(), self.user_data.p.as_ptr(), self.user_data.m.as_ptr(), obs.as_mut_ptr()); }
@@ -311,18 +339,25 @@ fn evaluate_sundials_ic(lib_path: &str, n: usize, p_list: &[f64], m_list: &[f64]
 }
 
 #[pyfunction]
-#[pyo3(signature = (lib_path, y0_py, ydot0_py, id_py, p_list, m_list, t_eval, n_obs, cpr_seeds, cpr_ptrs, cpr_rows, cpr_cols, cpr_dense, show_progress=true, v_idx=-1, rel_tol=None, abs_tol=None))]
+#[pyo3(signature = (lib_path, model_spec, p_list, t_eval, cpr, options=None))]
 pub fn solve_ida_sundials<'py>(
-    py: Python<'py>, lib_path: String, y0_py: Vec<f64>, ydot0_py: Vec<f64>, id_py: Vec<f64>, p_list: Vec<f64>, m_list: Vec<f64>, t_eval: Vec<f64>, n_obs: usize, 
-    cpr_seeds: Vec<Vec<f64>>, cpr_ptrs: Vec<usize>, cpr_rows: Vec<usize>, cpr_cols: Vec<usize>, cpr_dense: Vec<usize>,
-    show_progress: bool, v_idx: i32, rel_tol: Option<f64>, abs_tol: Option<f64>
+    py: Python<'py>,
+    lib_path: String,
+    model_spec: ModelSpecInput,
+    p_list: Vec<f64>,
+    t_eval: Vec<f64>,
+    cpr: CprInput,
+    options: Option<SolverOptionsInput>,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
-
-    let n = y0_py.len();
-    let (y0_init, ydot0_init) = evaluate_sundials_ic(&lib_path, n, &p_list, &m_list, y0_py, ydot0_py);
-    let mut handle = SundialsHandle::new(
-        lib_path, n, y0_init, ydot0_init, id_py, p_list, m_list, n_obs, 
-        cpr_seeds, cpr_ptrs, cpr_rows, cpr_cols, cpr_dense, rel_tol, abs_tol
+    let opts = options.unwrap_or_default();
+    let n = model_spec.y0.len();
+    let n_obs = model_spec.n_obs;
+    let show_progress = opts.show_progress;
+    let v_idx = opts.v_idx;
+    let (y0_init, ydot0_init) = evaluate_sundials_ic(&lib_path, n, &p_list, &model_spec.m_list, model_spec.y0, model_spec.ydot0);
+    let mut handle = SundialsHandle::from_parts(
+        lib_path, n, y0_init, ydot0_init, model_spec.id, p_list, model_spec.m_list, n_obs,
+        cpr.into(), opts.rel_tol, opts.abs_tol
     )?;
     
     let mut out_traj = vec![0.0; t_eval.len() * handle.n];
@@ -364,54 +399,43 @@ pub fn solve_ida_sundials<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (lib_path, y0_py, ydot0_py, id_py, p_list, m_list, n_obs, cpr_seeds, cpr_ptrs, cpr_rows, cpr_cols, cpr_dense, protocol_steps, show_progress=true, v_idx=-1, rel_tol=None, abs_tol=None))]
+#[pyo3(signature = (lib_path, model_spec, p_list, cpr, protocol_steps, options=None))]
 pub fn solve_ida_sequence<'py>(
     py: Python<'py>,
     lib_path: String,
-    y0_py: Vec<f64>,
-    ydot0_py: Vec<f64>,
-    id_py: Vec<f64>,
+    model_spec: ModelSpecInput,
     p_list: Vec<f64>,
-    m_list: Vec<f64>,
-    n_obs: usize,
-    cpr_seeds: Vec<Vec<f64>>,
-    cpr_ptrs: Vec<usize>,
-    cpr_rows: Vec<usize>,
-    cpr_cols: Vec<usize>,
-    cpr_dense: Vec<usize>,
-    protocol_steps: Vec<RawProtocolStep>,
-    show_progress: bool,
-    v_idx: i32,
-    rel_tol: Option<f64>,
-    abs_tol: Option<f64>,
+    cpr: CprInput,
+    protocol_steps: Vec<ProtocolStepInput>,
+    options: Option<SolverOptionsInput>,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
-    let n = y0_py.len();
-    let (y0_init, ydot0_init) = evaluate_sundials_ic(&lib_path, n, &p_list, &m_list, y0_py, ydot0_py);
-    let mut handle = SundialsHandle::new(
+    let opts = options.unwrap_or_default();
+    let n = model_spec.y0.len();
+    let n_obs = model_spec.n_obs;
+    let show_progress = opts.show_progress;
+    let v_idx = opts.v_idx;
+    let (y0_init, ydot0_init) = evaluate_sundials_ic(&lib_path, n, &p_list, &model_spec.m_list, model_spec.y0, model_spec.ydot0);
+    let mut handle = SundialsHandle::from_parts(
         lib_path,
         n,
         y0_init,
         ydot0_init,
-        id_py.clone(),
+        model_spec.id.clone(),
         p_list,
-        m_list.clone(),
+        model_spec.m_list.clone(),
         n_obs,
-        cpr_seeds,
-        cpr_ptrs,
-        cpr_rows,
-        cpr_cols,
-        cpr_dense,
-        rel_tol,
-        abs_tol,
+        cpr.into(),
+        opts.rel_tol,
+        opts.abs_tol,
     )?;
 
     let prob = Problem {
         n,
         bw: 0,
         n_obs,
-        id: id_py,
+        id: model_spec.id,
         constraints: vec![0.0; n],
-        m: m_list,
+        m: model_spec.m_list,
         spatial_diag: vec![0.0; n],
         max_steps: vec![0.0; n],
         cpr: handle.user_data.cpr.clone(),
@@ -422,7 +446,7 @@ pub fn solve_ida_sequence<'py>(
         },
     };
 
-    let steps = parse_protocol_steps(&protocol_steps);
+    let steps = parse_protocol_inputs(protocol_steps);
     let mut out_t = Vec::new();
     let mut out_traj = Vec::new();
     let mut out_obs = Vec::new();

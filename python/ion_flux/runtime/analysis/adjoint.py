@@ -118,8 +118,8 @@ class Loss:
         manifest = self._engine.manifest
         id_arr = np.ascontiguousarray(manifest.id_arr, dtype=np.float64)
         
+        from ion_flux.runtime.backends.ffi_types import CprInput
         bw = manifest.jacobian_bandwidth
-        c_seeds, c_ptrs, c_rows, c_cols, c_dense = manifest.cpr_cache
         
         event_trigger_idx = -1
         if "_event_trigger_state" in self._trajectory:
@@ -127,9 +127,9 @@ class Loss:
             event_trigger_idx = manifest.layout.state_offsets[trigger_state][0]
         
         p_grad = discrete_adjoint_native(
-            manifest.lib_path, y_traj, ydot_traj, 
+            manifest.lib_path, y_traj, ydot_traj,
             t_eval, id_arr, p_traj, m_list, dl_dy, bw,
-            c_seeds, c_ptrs, c_rows, c_cols, c_dense,
+            CprInput.from_cache(manifest.cpr_cache),
             event_trigger_idx
         )
         

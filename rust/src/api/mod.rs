@@ -1,8 +1,10 @@
+pub mod ffi_types;
 pub mod session_handle;
 pub mod batch_dispatcher;
 pub mod adjoint_dispatcher;
 pub mod native_lib;
 
+pub use ffi_types::*;
 pub use session_handle::*;
 pub use batch_dispatcher::*;
 pub use adjoint_dispatcher::*;

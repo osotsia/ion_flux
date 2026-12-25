@@ -1,5 +1,6 @@
 use pyo3::prelude::*;
 use numpy::{PyArray1, PyArray2, ToPyArray};
+use crate::api::ffi_types::CprInput;
 use crate::ffi::callbacks::{Callbacks, NativeResFn, NativeObsFn, NativeJvpFn, NativeVjpFn, NativeIcFn, NativeSetThreadsFn};
 use crate::stepper::problem::CprData;
 use crate::linear::jacobian::assemble_triplets_analytical;
@@ -118,7 +119,7 @@ impl NativeLibrary {
         Ok(numpy::ndarray::Array1::from_vec(jvp_out).to_pyarray(py))
     }
 
-    #[pyo3(signature = (y, ydot, p, m, c_j, cpr_seeds, cpr_ptrs, cpr_rows, cpr_cols, cpr_dense))]
+    #[pyo3(signature = (y, ydot, p, m, c_j, cpr))]
     pub fn evaluate_jacobian_triplets(
         &self,
         y: Vec<f64>,
@@ -126,23 +127,13 @@ impl NativeLibrary {
         p: Vec<f64>,
         m: Vec<f64>,
         c_j: f64,
-        cpr_seeds: Vec<Vec<f64>>,
-        cpr_ptrs: Vec<usize>,
-        cpr_rows: Vec<usize>,
-        cpr_cols: Vec<usize>,
-        cpr_dense: Vec<usize>,
+        cpr: CprInput,
     ) -> PyResult<(Vec<usize>, Vec<usize>, Vec<f64>)> {
         if y.len() != self.n_states || ydot.len() != self.n_states || p.len() != self.n_params {
             return Err(pyo3::exceptions::PyValueError::new_err("State or parameter slice length mismatch"));
         }
         let n = self.n_states;
-        let cpr = CprData {
-            color_seeds: cpr_seeds,
-            color_ptrs: cpr_ptrs,
-            color_rows: cpr_rows,
-            color_cols: cpr_cols,
-            dense_rows: cpr_dense,
-        };
+        let cpr: CprData = cpr.into();
         let mut triplets = Vec::with_capacity(cpr.color_rows.len() + cpr.dense_rows.len() * n);
         assemble_triplets_analytical(n, &y, &ydot, &p, &m, c_j, self.jvp_fn, self.vjp_fn, &mut triplets, &cpr);
         let mut rows = Vec::with_capacity(triplets.len());
@@ -174,7 +165,7 @@ impl NativeLibrary {
         Ok((dp_out, dy_out, dydot_out))
     }
 
-    #[pyo3(signature = (y, ydot, p, m, c_j, cpr_seeds, cpr_ptrs, cpr_rows, cpr_cols, cpr_dense))]
+    #[pyo3(signature = (y, ydot, p, m, c_j, cpr))]
     pub fn evaluate_jacobian<'py>(
         &self,
         py: Python<'py>,
@@ -183,23 +174,13 @@ impl NativeLibrary {
         p: Vec<f64>,
         m: Vec<f64>,
         c_j: f64,
-        cpr_seeds: Vec<Vec<f64>>,
-        cpr_ptrs: Vec<usize>,
-        cpr_rows: Vec<usize>,
-        cpr_cols: Vec<usize>,
-        cpr_dense: Vec<usize>,
+        cpr: CprInput,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         if y.len() != self.n_states || ydot.len() != self.n_states || p.len() != self.n_params {
             return Err(pyo3::exceptions::PyValueError::new_err("State or parameter slice length mismatch"));
         }
         let n = self.n_states;
-        let cpr = CprData {
-            color_seeds: cpr_seeds,
-            color_ptrs: cpr_ptrs,
-            color_rows: cpr_rows,
-            color_cols: cpr_cols,
-            dense_rows: cpr_dense,
-        };
+        let cpr: CprData = cpr.into();
         let mut triplets = Vec::with_capacity(cpr.color_rows.len() + cpr.dense_rows.len() * n);
         assemble_triplets_analytical(n, &y, &ydot, &p, &m, c_j, self.jvp_fn, self.vjp_fn, &mut triplets, &cpr);
 
@@ -210,7 +191,7 @@ impl NativeLibrary {
         Ok(numpy::ndarray::Array2::from_shape_vec((n, n), j_flat).unwrap().to_pyarray(py))
     }
 
-    #[pyo3(signature = (y, ydot, p, m, input_param_idx, cpr_seeds, cpr_ptrs, cpr_rows, cpr_cols, cpr_dense))]
+    #[pyo3(signature = (y, ydot, p, m, input_param_idx, cpr))]
     pub fn extract_eis_system<'py>(
         &self,
         py: Python<'py>,
@@ -219,11 +200,7 @@ impl NativeLibrary {
         p: Vec<f64>,
         m: Vec<f64>,
         input_param_idx: usize,
-        cpr_seeds: Vec<Vec<f64>>,
-        cpr_ptrs: Vec<usize>,
-        cpr_rows: Vec<usize>,
-        cpr_cols: Vec<usize>,
-        cpr_dense: Vec<usize>,
+        cpr: CprInput,
     ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>)> {
         if y.len() != self.n_states || ydot.len() != self.n_states || p.len() != self.n_params {
             return Err(pyo3::exceptions::PyValueError::new_err("State or parameter slice length mismatch"));
@@ -233,13 +210,7 @@ impl NativeLibrary {
         }
         let vjp_fn = self.vjp_fn.ok_or_else(|| pyo3::exceptions::PyRuntimeError::new_err("evaluate_vjp missing"))?;
         let n = self.n_states;
-        let cpr = CprData {
-            color_seeds: cpr_seeds,
-            color_ptrs: cpr_ptrs,
-            color_rows: cpr_rows,
-            color_cols: cpr_cols,
-            dense_rows: cpr_dense,
-        };
+        let cpr: CprData = cpr.into();
 
         let mut triplets = Vec::with_capacity(cpr.color_rows.len() + cpr.dense_rows.len() * n);
         assemble_triplets_analytical(n, &y, &ydot, &p, &m, 0.0, self.jvp_fn, self.vjp_fn, &mut triplets, &cpr);

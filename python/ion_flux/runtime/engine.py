@@ -313,13 +313,8 @@ class Engine:
 
         t_eval_arr = t_eval if t_eval is not None else np.linspace(t_span[0], t_span[1], 100)
 
-        def _get_v_idx():
-            for k in ["V_cell", "V", "v", "Voltage"]:
-                if k in self.manifest.layout.state_offsets:
-                    return self.manifest.layout.state_offsets[k][0]
-            return -1
-
-        v_idx = _get_v_idx()
+        v_info = self.manifest.layout.find_voltage_state()
+        v_idx = v_info[1] if v_info is not None else -1
 
         dispatched = dispatch_native(
             self.manifest, y0, ydot0, merged_parameters, t_eval_arr, protocols,

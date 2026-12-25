@@ -173,9 +173,7 @@ class IndexEvaluator:
             case Reduction(loops=loops, child_expr=child_expr, vol_exprs=vol_exprs, pre_stmts=pre_stmts):
                 def eval_loops(depth, current_env):
                     if depth == len(loops):
-                        for p_stmt in pre_stmts:
-                            if isinstance(p_stmt, VarDecl):
-                                self.var_deps[p_stmt.name] = self.extract_cols(p_stmt.init, current_env)
+                        self.evaluate(pre_stmts, current_env)
                         cols.extend(self.extract_cols(child_expr, current_env))
                         for ve in vol_exprs:
                             cols.extend(self.extract_cols(ve, current_env))

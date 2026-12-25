@@ -348,15 +348,24 @@ class ToolchainInstaller:
             f"-DCMAKE_CXX_COMPILER={cxx}"
         ]
         
-        # Linux requires explicit static linking to lld to prevent host glibc mismatches
+        # Prefer bundled lld on Linux when runnable (some newer distros lack libxml2.so.2)
         if platform.system().lower() == "linux":
+            lld_path = os.path.join(self.llvm_dir, "bin", "ld.lld")
             cmake_args.extend([
-                f"-DCMAKE_LINKER={os.path.join(self.llvm_dir, 'bin', 'ld.lld')}",
                 f"-DCMAKE_AR={os.path.join(self.llvm_dir, 'bin', 'llvm-ar')}",
                 f"-DCMAKE_RANLIB={os.path.join(self.llvm_dir, 'bin', 'llvm-ranlib')}",
-                "-DCMAKE_C_FLAGS=-fuse-ld=lld",
-                "-DCMAKE_CXX_FLAGS=-fuse-ld=lld"
             ])
+            lld_ok = (
+                os.path.exists(lld_path)
+                and subprocess.run([lld_path, "--version"], capture_output=True).returncode == 0
+            )
+            if lld_ok:
+                cmake_args.extend([
+                    f"-DCMAKE_LINKER={lld_path}",
+                    "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld",
+                    "-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld",
+                    "-DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld",
+                ])
             
         try:
             subprocess.run(cmake_args, check=True, capture_output=True)

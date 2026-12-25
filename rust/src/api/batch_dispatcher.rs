@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::ffi::callbacks::NativeIcFn;
 use crate::ffi::SafeEvaluator;
-use crate::stepper::problem::{Problem, Callbacks, CprData, SolverConfig};
+use crate::stepper::problem::{Problem, Callbacks};
 use crate::stepper::state::SolverInstance;
 use crate::control::sequence::{ProtocolStep, run_sequence};
-use crate::control::bisection::TrigInfo;
+use crate::api::ffi_types::{
+    CprInput, ModelSpecInput, ProtocolStepInput, SolverOptionsInput, parse_protocol_inputs,
+};
 use crate::api::{NativeSolverCrash, SolverError, crash_report_to_pydict, diagnostics_to_pydict};
-
-pub type RawProtocolStep = (i32, f64, f64, (bool, usize, usize, bool, i32, f64), usize, usize, usize);
 
 pub struct ModelTrajectory {
     pub t: Vec<f64>,
@@ -30,7 +30,7 @@ pub struct SolvePayload<'a> {
     pub y0: &'a [f64],
     pub ydot0: &'a [f64],
     pub t_eval: &'a [f64],
-    pub protocol_steps: Option<&'a [Vec<RawProtocolStep>]>,
+    pub protocol_steps: Option<&'a [Vec<ProtocolStep>]>,
     pub record_tape: bool,
     pub max_workers: usize,
     pub spatial_threads: usize,
@@ -123,13 +123,6 @@ fn get_rayon_pool(num_threads: usize) -> Result<Arc<rayon::ThreadPool>, String> 
     Ok(pool)
 }
 
-pub fn parse_protocol_steps(raw_steps: &[RawProtocolStep]) -> Vec<ProtocolStep> {
-    raw_steps.iter().map(|s| ProtocolStep {
-        s_type: s.0, target_val: s.1, t_limit: s.2,
-        trig: TrigInfo { has_trig: s.3.0, idx: s.3.1, size: s.3.2, is_obs: s.3.3, op: s.3.4, val: s.3.5 },
-        p_mode: s.4, p_i: s.5, p_v: s.6,
-    }).collect()
-}
 
 struct BatchExecutor<'a> {
     prob: &'a Problem,
@@ -138,7 +131,7 @@ struct BatchExecutor<'a> {
 }
 
 impl<'a> BatchExecutor<'a> {
-    fn execute_model(&self, p: &[f64], steps: Option<&[RawProtocolStep]>) -> Result<ModelTrajectory, SolverError> {
+    fn execute_model(&self, p: &[f64], steps: Option<&[ProtocolStep]>) -> Result<ModelTrajectory, SolverError> {
         let pmu = crate::diagnostics::PmuGuard::new();
         let (y0, ydot0) = if let Some(ic_fn) = self.ic_fn {
             let mut y = vec![0.0; self.prob.n];
@@ -155,10 +148,10 @@ impl<'a> BatchExecutor<'a> {
         let mut history = if self.payload.record_tape { Some(Vec::new()) } else { None };
         let mut param_events = if self.payload.record_tape { Some(Vec::new()) } else { None };
 
-        if let Some(raw_steps) = steps {
-            if !raw_steps.is_empty() {
+        if let Some(protocol_steps) = steps {
+            if !protocol_steps.is_empty() {
                 run_sequence(
-                    self.prob, &mut instance, &parse_protocol_steps(raw_steps),
+                    self.prob, &mut instance, protocol_steps,
                     &mut out_t, &mut out_traj, &mut out_obs,
                     history.as_mut(), param_events.as_mut(),
                     self.payload.show_progress, self.payload.v_idx
@@ -240,38 +233,53 @@ impl<'a> BatchExecutor<'a> {
 }
 
 #[pyfunction]
-#[pyo3(signature = (
-    lib_path, y0, ydot0, id, p_batch, m_list, t_eval, bandwidth, spatial_diag, max_steps, n_obs,
-    cpr_seeds, cpr_ptrs, cpr_rows, cpr_cols, cpr_dense, protocol_steps=None, record_tape=false,
-    record_trace=false, rel_tol=None, abs_tol=None, max_newton_iters=None,
-    max_workers=1, spatial_threads=1, show_progress=true, v_idx=-1
-))]
+#[pyo3(signature = (lib_path, model_spec, p_batch, t_eval, cpr, protocol_steps=None, options=None))]
 pub fn solve_native<'py>(
-    py: Python<'py>, lib_path: String, y0: Vec<f64>, ydot0: Vec<f64>, id: Vec<f64>, p_batch: Vec<Vec<f64>>, 
-    m_list: Vec<f64>, t_eval: Vec<f64>, bandwidth: isize, spatial_diag: Vec<f64>, max_steps: Vec<f64>, 
-    n_obs: usize, cpr_seeds: Vec<Vec<f64>>, cpr_ptrs: Vec<usize>, cpr_rows: Vec<usize>, cpr_cols: Vec<usize>, cpr_dense: Vec<usize>,
-    protocol_steps: Option<Vec<Vec<RawProtocolStep>>>, record_tape: bool,
-    record_trace: bool, rel_tol: Option<f64>, abs_tol: Option<f64>, max_newton_iters: Option<usize>,
-    max_workers: usize, spatial_threads: usize, show_progress: bool, v_idx: i32,
+    py: Python<'py>,
+    lib_path: String,
+    model_spec: ModelSpecInput,
+    p_batch: Vec<Vec<f64>>,
+    t_eval: Vec<f64>,
+    cpr: CprInput,
+    protocol_steps: Option<Vec<Vec<ProtocolStepInput>>>,
+    options: Option<SolverOptionsInput>,
 ) -> PyResult<Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyDict>)>> {
-    
+    let opts = options.unwrap_or_default();
+
     let lib = unsafe { libloading::Library::new(&lib_path).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))? };
     let (fns, ic_fn) = load_callbacks(&lib).map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
-    let cpr = CprData { color_seeds: cpr_seeds, color_ptrs: cpr_ptrs, color_rows: cpr_rows, color_cols: cpr_cols, dense_rows: cpr_dense };
 
-    let mut config = SolverConfig::default();
-    config.record_trace = record_trace;
-    if let Some(rt) = rel_tol { config.rel_tol = rt; }
-    if let Some(at) = abs_tol { config.abs_tol = at; }
-    if let Some(mi) = max_newton_iters { config.max_newton_iters = mi; }
+    let config = opts.to_solver_config();
 
+    let n = model_spec.y0.len();
     let prob_base = Problem {
-        n: y0.len(), bw: bandwidth, n_obs, id, constraints: vec![0.0; y0.len()], m: m_list, spatial_diag, max_steps, cpr, config, fns,
+        n,
+        bw: model_spec.bandwidth,
+        n_obs: model_spec.n_obs,
+        id: model_spec.id,
+        constraints: vec![0.0; n],
+        m: model_spec.m_list,
+        spatial_diag: model_spec.spatial_diag,
+        max_steps: model_spec.max_steps,
+        cpr: cpr.into(),
+        config,
+        fns,
     };
 
+    let parsed_protocols: Option<Vec<Vec<ProtocolStep>>> = protocol_steps.map(|batch| {
+        batch.into_iter().map(parse_protocol_inputs).collect()
+    });
+
     let payload = SolvePayload {
-        y0: &y0, ydot0: &ydot0, t_eval: &t_eval, protocol_steps: protocol_steps.as_deref(),
-        record_tape, max_workers, spatial_threads, show_progress, v_idx,
+        y0: &model_spec.y0,
+        ydot0: &model_spec.ydot0,
+        t_eval: &t_eval,
+        protocol_steps: parsed_protocols.as_deref(),
+        record_tape: opts.record_tape,
+        max_workers: opts.max_workers,
+        spatial_threads: opts.spatial_threads,
+        show_progress: opts.show_progress,
+        v_idx: opts.v_idx,
     };
 
     let results = py.detach(|| BatchExecutor { prob: &prob_base, payload: &payload, ic_fn }.run(&p_batch));

@@ -2,6 +2,7 @@ import numpy as np
 from typing import Dict, Any, Optional
 
 from ion_flux.runtime.analysis.eis import solve_eis
+from ion_flux.runtime.backends.ffi_types import CprInput, ModelSpecInput, SolverOptionsInput
 from ion_flux.runtime.diagnostics import format_native_crash
 
 try:
@@ -87,21 +88,19 @@ class Session:
         self.terminal = TerminalController(self) if self.manifest.terminal_meta["has_terminal"] else None
 
         if RUST_FFI_AVAILABLE and not engine.mock_execution:
-            c_seeds, c_ptrs, c_rows, c_cols, c_dense = self.manifest.cpr_cache
+            model_spec = ModelSpecInput.from_manifest(self.manifest, y0, ydot0, m_list=m_list)
+            cpr = CprInput.from_cache(self.manifest.cpr_cache)
+            options = SolverOptionsInput(
+                record_trace=record_trace,
+                rel_tol=rel_tol,
+                abs_tol=abs_tol,
+                max_newton_iters=max_newton_iters,
+                is_realtime=is_realtime,
+            )
             if getattr(engine, "solver_backend", "native") == "sundials":
-                self.handle = SundialsHandle(
-                    self.manifest.lib_path, self.manifest.layout.n_states,
-                    y0, ydot0, self.manifest.id_arr, p_list, m_list, self.manifest.layout.n_obs,
-                    c_seeds, c_ptrs, c_rows, c_cols, c_dense, rel_tol, abs_tol
-                )
+                self.handle = SundialsHandle(self.manifest.lib_path, model_spec, p_list, cpr, options)
             else:
-                self.handle = SolverHandle(
-                    self.manifest.lib_path, self.manifest.layout.n_states, self.manifest.jacobian_bandwidth,
-                    y0, ydot0, self.manifest.id_arr, constraints, p_list, m_list, self.manifest.spatial_diag, 
-                    self.manifest.max_steps, self.manifest.layout.n_obs,
-                    c_seeds, c_ptrs, c_rows, c_cols, c_dense, is_realtime,
-                    rel_tol, abs_tol, max_newton_iters, record_trace
-                )
+                self.handle = SolverHandle(self.manifest.lib_path, model_spec, p_list, cpr, options, constraints)
                 try:
                     self.handle.calc_algebraic_roots()
                 except RuntimeError as e:

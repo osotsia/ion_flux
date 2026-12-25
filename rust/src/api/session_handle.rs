@@ -2,8 +2,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use numpy::{PyArray1, PyArray2, PyReadwriteArray1, ToPyArray};
 use crate::ffi::SafeEvaluator;
-use crate::stepper::problem::{Problem, Callbacks, CprData, SolverConfig};
+use crate::stepper::problem::{Problem, Callbacks};
 use crate::stepper::state::{SolverInstance, Checkpoint};
+use crate::api::ffi_types::{CprInput, ModelSpecInput, SolverOptionsInput};
 use crate::api::{NativeSolverCrash, crash_report_to_pydict, diagnostics_to_pydict};
 
 #[pyclass(unsendable)]
@@ -16,33 +17,40 @@ pub struct SolverHandle {
 #[pymethods]
 impl SolverHandle {
     #[new]
-    #[pyo3(signature = (
-        lib_path, n, bw, y0, ydot0, id, constraints, p, m, spatial_diag, max_steps, n_obs,
-        cpr_seeds, cpr_ptrs, cpr_rows, cpr_cols, cpr_dense, is_realtime=false,
-        rel_tol=None, abs_tol=None, max_newton_iters=None, record_trace=false
-    ))]
+    #[pyo3(signature = (lib_path, model_spec, p, cpr, options=None, constraints=None))]
     pub fn new(
-        lib_path: String, n: usize, bw: isize, y0: Vec<f64>, ydot0: Vec<f64>, id: Vec<f64>, 
-        constraints: Vec<f64>, p: Vec<f64>, m: Vec<f64>, spatial_diag: Vec<f64>, max_steps: Vec<f64>, 
-        n_obs: usize,
-        cpr_seeds: Vec<Vec<f64>>, cpr_ptrs: Vec<usize>, cpr_rows: Vec<usize>, cpr_cols: Vec<usize>, cpr_dense: Vec<usize>,
-        is_realtime: bool, rel_tol: Option<f64>, abs_tol: Option<f64>, max_newton_iters: Option<usize>, record_trace: bool
+        lib_path: String,
+        model_spec: ModelSpecInput,
+        p: Vec<f64>,
+        cpr: CprInput,
+        options: Option<SolverOptionsInput>,
+        constraints: Option<Vec<f64>>,
     ) -> PyResult<Self> {
         let lib = unsafe { libloading::Library::new(&lib_path).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))? };
         let fns = Callbacks::from_lib(&lib).map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
-        
-        let cpr = CprData { color_seeds: cpr_seeds, color_ptrs: cpr_ptrs, color_rows: cpr_rows, color_cols: cpr_cols, dense_rows: cpr_dense };
-        let mut config = if is_realtime { SolverConfig::realtime() } else { SolverConfig::default() };
-        if let Some(rt) = rel_tol { config.rel_tol = rt; }
-        if let Some(at) = abs_tol { config.abs_tol = at; }
-        if let Some(mi) = max_newton_iters { config.max_newton_iters = mi; }
-        config.record_trace = record_trace && !is_realtime;
-        let prob = Problem { n, bw, n_obs, id, constraints, m, spatial_diag, max_steps, cpr, config, fns };
 
-        let mut instance = SolverInstance::new(n, bw, y0, ydot0, p);
+        let opts = options.unwrap_or_default();
+        let n = model_spec.y0.len();
+        let bw = model_spec.bandwidth;
+        let config = opts.to_solver_config();
+        let prob = Problem {
+            n,
+            bw,
+            n_obs: model_spec.n_obs,
+            id: model_spec.id,
+            constraints: constraints.unwrap_or_else(|| vec![0.0; n]),
+            m: model_spec.m_list,
+            spatial_diag: model_spec.spatial_diag,
+            max_steps: model_spec.max_steps,
+            cpr: cpr.into(),
+            config,
+            fns,
+        };
+
+        let mut instance = SolverInstance::new(n, bw, model_spec.y0, model_spec.ydot0, p);
         instance.calc_algebraic_roots(&prob)
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e))?;
-            
+
         Ok(SolverHandle { _lib: lib, prob, instance })
     }
 

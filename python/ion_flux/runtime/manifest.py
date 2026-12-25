@@ -87,10 +87,10 @@ class ExecutableManifest:
     def evaluate_jacobian(self, y: List[float], ydot: List[float], c_j: float, overrides: Optional[Dict[str, float]] = None) -> np.ndarray:
         if not self.native_lib:
             raise RuntimeError("Requires native execution.")
+        from ion_flux.runtime.backends.ffi_types import CprInput
         p_list = self.pack_parameters(overrides or {})
         m_list = self.layout.get_mesh_data()
-        c_seeds, c_ptrs, c_rows, c_cols, c_dense = self.cpr_cache
-        return self.native_lib.evaluate_jacobian(y, ydot, p_list, m_list, c_j, c_seeds, c_ptrs, c_rows, c_cols, c_dense)
+        return self.native_lib.evaluate_jacobian(y, ydot, p_list, m_list, c_j, CprInput.from_cache(self.cpr_cache))
 
     def evaluate_vjp(self, y: List[float], ydot: List[float], overrides: Optional[Dict[str, float]], lambda_vec: List[float]) -> Tuple[List[float], List[float], List[float]]:
         if not self.native_lib:
@@ -109,10 +109,10 @@ class ExecutableManifest:
     def evaluate_jacobian_triplets(self, y: List[float], ydot: List[float], c_j: float, overrides: Optional[Dict[str, float]] = None) -> Tuple[List[int], List[int], List[float]]:
         if not self.native_lib:
             raise RuntimeError("Requires native execution.")
+        from ion_flux.runtime.backends.ffi_types import CprInput
         p_list = self.pack_parameters(overrides or {})
         m_list = self.layout.get_mesh_data()
-        c_seeds, c_ptrs, c_rows, c_cols, c_dense = self.cpr_cache
-        return self.native_lib.evaluate_jacobian_triplets(y, ydot, p_list, m_list, c_j, c_seeds, c_ptrs, c_rows, c_cols, c_dense)
+        return self.native_lib.evaluate_jacobian_triplets(y, ydot, p_list, m_list, c_j, CprInput.from_cache(self.cpr_cache))
 
     def evaluate_audit_observables(self, y: List[float], ydot: List[float], overrides: Optional[Dict[str, float]] = None) -> List[float]:
         if not self.native_lib:
@@ -127,12 +127,12 @@ class ExecutableManifest:
     def extract_eis_system(self, y: List[float], ydot: List[float], overrides: Optional[Dict[str, float]], input_var: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         if not self.native_lib:
             raise RuntimeError("Requires native execution.")
+        from ion_flux.runtime.backends.ffi_types import CprInput
         p_list = self.pack_parameters(overrides or {})
         m_list = self.layout.get_mesh_data()
         input_param_idx = self.layout.get_param_offset(input_var)
-        c_seeds, c_ptrs, c_rows, c_cols, c_dense = self.cpr_cache
         return self.native_lib.extract_eis_system(
-            y, ydot, p_list, m_list, input_param_idx, c_seeds, c_ptrs, c_rows, c_cols, c_dense
+            y, ydot, p_list, m_list, input_param_idx, CprInput.from_cache(self.cpr_cache)
         )
 
     def pack_parameters(self, overrides: Dict[str, float]) -> List[float]:
@@ -249,12 +249,12 @@ def run_native_static_audit(
 
     y_probe = np.asarray(y0, dtype=np.float64) + rng.uniform(0.01, 0.05, size=n)
     ydot_probe = np.asarray(ydot0, dtype=np.float64)
+    from ion_flux.runtime.backends.ffi_types import CprInput, ModelSpecInput
     p_list = manifest.pack_parameters(params)
     m_list = manifest.layout.get_mesh_data()
-    c_seeds, c_ptrs, c_rows, c_cols, c_dense = cpr
+    cpr_input = CprInput.from_cache(cpr)
     rows, cols, vals = manifest.native_lib.evaluate_jacobian_triplets(
-        y_probe.tolist(), ydot_probe.tolist(), p_list, m_list, 1.0,
-        c_seeds, c_ptrs, c_rows, c_cols, c_dense
+        y_probe.tolist(), ydot_probe.tolist(), p_list, m_list, 1.0, cpr_input
     )
 
     r_arr = np.asarray(rows, dtype=np.intp)
@@ -292,24 +292,23 @@ def run_native_static_audit(
     }
 
     if SolverHandle is not None:
-        constraints = [0.0] * n
         try:
-            handle = SolverHandle(
-                manifest.lib_path, n, manifest.jacobian_bandwidth,
-                y0, ydot0, manifest.id_arr, constraints, p_list, m_list,
-                s_diag, m_steps, manifest.layout.n_obs,
-                c_seeds, c_ptrs, c_rows, c_cols, c_dense, False,
-                None, None, None, False
+            model_spec = ModelSpecInput(
+                y0=y0,
+                ydot0=ydot0,
+                id=manifest.id_arr,
+                m_list=m_list,
+                bandwidth=manifest.jacobian_bandwidth,
+                spatial_diag=s_diag,
+                max_steps=m_steps,
+                n_obs=manifest.layout.n_obs,
             )
+            handle = SolverHandle(manifest.lib_path, model_spec, p_list, cpr_input)
             diag = handle.get_diagnostics()
             y_snapped = np.asarray(handle.get_state(), dtype=np.float64)
             delta = np.abs(y_snapped - np.asarray(y0, dtype=np.float64))
             max_idx = int(np.argmax(delta)) if n > 0 else 0
-            max_state_name = ""
-            for s_name, (off, sz) in manifest.layout.state_offsets.items():
-                if off <= max_idx < off + sz:
-                    max_state_name = f"{s_name}[{max_idx - off}]" if sz > 1 else s_name
-                    break
+            max_state_name = manifest.layout.get_state_name(max_idx, default_prefix=None) if n > 0 else ""
             res_post = np.asarray(manifest.evaluate_residual(y_snapped.tolist(), ydot0, params), dtype=np.float64)
             r_j, _, v_j = manifest.evaluate_jacobian_triplets(y_snapped.tolist(), ydot0, 0.0, params)
             row_max = np.ones(n, dtype=np.float64)

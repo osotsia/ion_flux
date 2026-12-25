@@ -1,18 +1,19 @@
 use pyo3::prelude::*;
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, ToPyArray};
+use crate::api::ffi_types::CprInput;
 use crate::ffi::callbacks::Callbacks;
 use crate::stepper::problem::CprData;
 use crate::control::backward_pass::{AdjointParams, solve_adjoint_sensitivities};
 
 #[pyfunction]
-#[pyo3(signature = (lib_path, y_traj, ydot_traj, t_eval, id_arr, p_traj, m_list, dl_dy, bandwidth, cpr_seeds, cpr_ptrs, cpr_rows, cpr_cols, cpr_dense, event_trigger_idx=-1))]
+#[pyo3(signature = (lib_path, y_traj, ydot_traj, t_eval, id_arr, p_traj, m_list, dl_dy, bandwidth, cpr, event_trigger_idx=-1))]
 pub fn discrete_adjoint_native<'py>(
-    py: Python<'py>, lib_path: String, 
+    py: Python<'py>, lib_path: String,
     y_traj: PyReadonlyArray2<f64>, ydot_traj: PyReadonlyArray2<f64>,
-    t_eval: PyReadonlyArray1<f64>, id_arr: PyReadonlyArray1<f64>, 
-    p_traj: PyReadonlyArray2<f64>, m_list: PyReadonlyArray1<f64>, 
+    t_eval: PyReadonlyArray1<f64>, id_arr: PyReadonlyArray1<f64>,
+    p_traj: PyReadonlyArray2<f64>, m_list: PyReadonlyArray1<f64>,
     dl_dy: PyReadonlyArray2<f64>, bandwidth: isize,
-    cpr_seeds: Vec<Vec<f64>>, cpr_ptrs: Vec<usize>, cpr_rows: Vec<usize>, cpr_cols: Vec<usize>, cpr_dense: Vec<usize>,
+    cpr: CprInput,
     event_trigger_idx: isize
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let lib = unsafe { libloading::Library::new(&lib_path).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))? };
@@ -20,7 +21,7 @@ pub fn discrete_adjoint_native<'py>(
     let jvp_fn = fns.jvp_fn.ok_or_else(|| pyo3::exceptions::PyRuntimeError::new_err("Missing evaluate_jvp"))?;
     let vjp_fn = fns.vjp_fn.ok_or_else(|| pyo3::exceptions::PyRuntimeError::new_err("Missing evaluate_vjp"))?;
 
-    let cpr = CprData { color_seeds: cpr_seeds, color_ptrs: cpr_ptrs, color_rows: cpr_rows, color_cols: cpr_cols, dense_rows: cpr_dense };
+    let cpr: CprData = cpr.into();
     let id_slice = id_arr.as_slice().map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("id_arr must be contiguous: {e}")))?;
     let m_slice = m_list.as_slice().map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("m_list must be contiguous: {e}")))?;
 

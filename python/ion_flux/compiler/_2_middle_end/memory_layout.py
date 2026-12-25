@@ -1,6 +1,6 @@
 import math
 import numpy as np
-from typing import List, Dict, Tuple, Any, Set
+from typing import List, Dict, Tuple, Any, Set, Optional
 from ion_flux.compiler._1_frontend.core import State, Parameter, Observable
 
 class MemoryLayout:
@@ -280,6 +280,20 @@ class MemoryLayout:
 
     def get_param_offset(self, name: str) -> int:
         return self.param_offsets[name][0]
+
+    def get_state_name(self, flat_idx: int, default_prefix: Optional[str] = "state") -> str:
+        """Maps a flat state index back to its AST variable name."""
+        for s_name, (off, sz) in self.state_offsets.items():
+            if off <= flat_idx < off + sz:
+                return f"{s_name}[{flat_idx - off}]" if sz > 1 else s_name
+        return f"{default_prefix}[{flat_idx}]" if default_prefix is not None else ""
+
+    def find_voltage_state(self) -> Optional[Tuple[str, int]]:
+        """Returns (state_name, flat_offset) for the primary terminal voltage state, if present."""
+        for candidate in ("V_cell", "V", "v", "Voltage"):
+            if candidate in self.state_offsets:
+                return candidate, self.state_offsets[candidate][0]
+        return None
 
     def get_coordinates(self, domain_name: str) -> np.ndarray:
         """Returns physical FVM cell-center coordinates for a structured domain or sub-region."""
