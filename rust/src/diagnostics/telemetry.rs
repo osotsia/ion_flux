@@ -1,4 +1,38 @@
+use std::io::Write;
 use crate::diagnostics::crash_report::{Offender, CrashReport};
+
+pub fn print_progress(
+    tag: &str,
+    t: f64,
+    pct: f64,
+    v_idx: i32,
+    y: &[f64],
+    is_final: bool,
+    completed: Option<(usize, usize)>,
+) {
+    let v_str = if v_idx >= 0 && (v_idx as usize) < y.len() {
+        format!(" | V: {:.3}V", y[v_idx as usize])
+    } else {
+        String::new()
+    };
+    let batch_str = if let Some((c, tot)) = completed {
+        format!(" | {}/{} models", c, tot)
+    } else {
+        String::new()
+    };
+
+    if is_final {
+        print!("\r▶ {:<4} [██████████████████████████████] 100.0% | t: {:.1}s{}{}   \n", tag, t, v_str, batch_str);
+    } else if pct.is_nan() || pct.is_infinite() {
+        print!("\r▶ {:<4} ⏳ t: {:.1}s{}{}   ", tag, t, v_str, batch_str);
+    } else {
+        let p = pct.clamp(0.0, 1.0);
+        let filled = (p * 30.0) as usize;
+        let bar: String = std::iter::repeat('█').take(filled).chain(std::iter::repeat('-').take(30 - filled)).collect();
+        print!("\r▶ {:<4} [{}] {:.1}% | t: {:.1}s{}{}   ", tag, bar, p * 100.0, t, v_str, batch_str);
+    }
+    let _ = std::io::stdout().flush();
+}
 
 pub fn get_peak_rss_bytes() -> u64 {
     unsafe {

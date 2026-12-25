@@ -174,58 +174,6 @@ def _narrow_else_bounds(idx_mgr: "IndexManager", cond: Any) -> "IndexManager":
     return idx_mgr
 
 
-def _unpack_eq_var(cond: Any) -> Optional[Tuple[str, int]]:
-    if not isinstance(cond, BinaryOp) or cond.op != "==" or not isinstance(cond.right, Literal):
-        return None
-    try:
-        target = int(float(cond.right.val))
-    except (TypeError, ValueError):
-        return None
-    match cond.left:
-        case Var(name=n):
-            return n, target
-        case BinaryOp(op="+", left=Var(name=n), right=Literal(val=c)):
-            return n, target - int(float(c))
-        case BinaryOp(op="-", left=Var(name=n), right=Literal(val=c)):
-            return n, target + int(float(c))
-        case _:
-            return None
-
-
-def _narrow_then_bounds(idx_mgr: "IndexManager", cond: Any) -> "IndexManager":
-    unpacked = _unpack_eq_var(cond)
-    if not unpacked:
-        return idx_mgr
-    var_name, val = unpacked
-    if var_name not in idx_mgr.var_bounds:
-        return idx_mgr
-    lo, hi = idx_mgr.var_bounds[var_name]
-    if lo <= val <= hi and lo < hi:
-        narrowed = idx_mgr.clone()
-        narrowed.var_bounds[var_name] = (val, val)
-        return narrowed
-    return idx_mgr
-
-
-def _narrow_else_bounds(idx_mgr: "IndexManager", cond: Any) -> "IndexManager":
-    unpacked = _unpack_eq_var(cond)
-    if not unpacked:
-        return idx_mgr
-    var_name, val = unpacked
-    if var_name not in idx_mgr.var_bounds:
-        return idx_mgr
-    lo, hi = idx_mgr.var_bounds[var_name]
-    if val == lo and lo < hi:
-        narrowed = idx_mgr.clone()
-        narrowed.var_bounds[var_name] = (lo + 1, hi)
-        return narrowed
-    if val == hi and lo < hi:
-        narrowed = idx_mgr.clone()
-        narrowed.var_bounds[var_name] = (lo, hi - 1)
-        return narrowed
-    return idx_mgr
-
-
 class IndexManager:
     """
     Manages active loop variable contexts and linearizes N-dimensional
@@ -1551,14 +1499,11 @@ class FVMDiscretizer:
                     return 1
 
         counts: Dict[tuple, int] = {}
-        samples: Dict[tuple, Expr] = {}
 
         def count_unconditional(node: Expr) -> None:
             if isinstance(node, (BinaryOp, FuncCall)) and node_size(node) >= 5:
                 k = expr_key(node)
                 counts[k] = counts.get(k, 0) + 1
-                if k not in samples:
-                    samples[k] = node
             match node:
                 case BinaryOp(left=l, right=r):
                     count_unconditional(l)

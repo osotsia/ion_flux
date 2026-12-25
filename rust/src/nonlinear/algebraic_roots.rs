@@ -1,5 +1,6 @@
 use crate::ffi::SafeEvaluator;
-use crate::stepper::problem::Problem;
+use crate::ffi::callbacks::Callbacks;
+use crate::stepper::problem::{CprData, Problem};
 use crate::stepper::state::{SystemState, StepScratchpad};
 use crate::stepper::history::BdfHistory;
 use crate::linear::solver::LinearSolver;
@@ -12,18 +13,22 @@ const ALG_MAX_ITERS: usize = 50;
 
 /// Evaluates `res` and returns `(max_abs_res, max_row_scaled_res)` across algebraic rows (`id < 0.5`).
 fn eval_alg_residual_norms(
-    prob: &Problem,
-    state: &SystemState,
+    n: usize,
+    id: &[f64],
+    m: &[f64],
+    p: &[f64],
+    y: &[f64],
+    ydot: &[f64],
     evaluator: &SafeEvaluator,
     res_buf: &mut [f64],
     row_scales: Option<&[f64]>,
 ) -> (f64, f64) {
-    evaluator.evaluate_residual(&state.y, &state.ydot, &state.p, &prob.m, res_buf);
+    evaluator.evaluate_residual(y, ydot, p, m, res_buf);
 
     let mut max_res = 0.0_f64;
     let mut max_scaled_res = 0.0_f64;
-    for i in 0..prob.n {
-        if prob.id[i] < 0.5 {
+    for i in 0..n {
+        if id[i] < 0.5 {
             let r = res_buf[i].abs();
             if !r.is_finite() {
                 return (f64::NAN, f64::NAN);
@@ -50,17 +55,26 @@ fn clamp_step(raw: f64, limit: f64) -> f64 {
     }
 }
 
-/// Solves `F(y_diff, y_alg, ydot_diff=0, p) = 0` for consistent initial algebraic states `y_alg`.
-pub fn calc_algebraic_roots(
-    prob: &Problem,
-    state: &mut SystemState,
-    history: &mut BdfHistory,
-    scratch: &mut StepScratchpad,
+/// Damped-Newton algebraic manifold root solver shared across Native and SUNDIALS handles.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_damped_newton_roots(
+    n: usize,
+    id: &[f64],
+    p: &[f64],
+    m: &[f64],
+    cpr: &CprData,
+    fns: Callbacks,
+    y: &mut [f64],
+    ydot: &[f64],
+    max_steps: Option<&[f64]>,
+    fallback_max_step: f64,
+    res_buf: &mut [f64],
+    dy_buf: &mut [f64],
     linear_solver: &mut LinearSolver,
     diag: &mut Diagnostics,
-) -> Result<(), String> {
-    let evaluator = SafeEvaluator::new(prob.fns, prob.n, state.p.len(), prob.n_obs);
-    let y_backup = state.y.clone();
+) -> (bool, f64, usize) {
+    let evaluator = SafeEvaluator::new(fns, n, p.len(), 0);
+    let y_backup = y.to_vec();
     let mut prev_max_res = f64::INFINITY;
     let mut converged = false;
     let mut final_max_res = 0.0_f64;
@@ -69,11 +83,7 @@ pub fn calc_algebraic_roots(
 
     for iter in 0..ALG_MAX_ITERS {
         let (max_res, max_scaled_res) = eval_alg_residual_norms(
-            prob,
-            state,
-            &evaluator,
-            &mut scratch.res,
-            active_row_scales.as_deref(),
+            n, id, m, p, y, ydot, &evaluator, res_buf, active_row_scales.as_deref(),
         );
         final_max_res = max_res;
         iters_used = iter;
@@ -90,24 +100,25 @@ pub fn calc_algebraic_roots(
         let needs_refactor = iter == 0 || max_res >= prev_max_res * 0.7;
         prev_max_res = max_res;
         if needs_refactor {
-            jacobian::assemble(prob, state, linear_solver, 0.0);
+            jacobian::assemble_raw(n, y, ydot, p, m, cpr, id, fns, linear_solver, 0.0);
         }
 
         iters_used = iter + 1;
         if linear_solver.is_gmres() {
             for &(r, c, val) in linear_solver.triplets() {
-                if r == c && prob.id[r] < 0.5 && val.abs() > 1e-12 {
-                    let step = clamp_step(-scratch.res[r] / val, prob.max_steps[r]);
+                if r == c && id[r] < 0.5 && val.abs() > 1e-12 {
+                    let limit = max_steps.map_or(fallback_max_step, |ms| ms[r]);
+                    let step = clamp_step(-res_buf[r] / val, limit);
                     if step.is_finite() {
-                        state.y[r] += step * ALG_DAMPING;
+                        y[r] += step * ALG_DAMPING;
                     }
                 }
             }
             continue;
         }
 
-        for i in 0..prob.n {
-            scratch.dy[i] = if prob.id[i] > 0.5 { 0.0 } else { -scratch.res[i] };
+        for i in 0..n {
+            dy_buf[i] = if id[i] > 0.5 { 0.0 } else { -res_buf[i] };
         }
         if needs_refactor {
             if linear_solver.factorize_from_triplets(diag).is_err() {
@@ -117,19 +128,20 @@ pub fn calc_algebraic_roots(
                 active_row_scales = Some(lu.row_scales.clone());
             }
         }
-        if linear_solver.solve(&mut scratch.dy, diag).is_err() {
+        if linear_solver.solve(dy_buf, diag).is_err() {
             break;
         }
 
         let mut max_step = 0.0_f64;
-        for i in 0..prob.n {
-            if prob.id[i] < 0.5 {
-                let step = clamp_step(scratch.dy[i], prob.max_steps[i]);
+        for i in 0..n {
+            if id[i] < 0.5 {
+                let limit = max_steps.map_or(fallback_max_step, |ms| ms[i]);
+                let step = clamp_step(dy_buf[i], limit);
                 if !step.is_finite() {
                     max_step = f64::INFINITY;
                     break;
                 }
-                state.y[i] += step * ALG_DAMPING;
+                y[i] += step * ALG_DAMPING;
                 max_step = max_step.max(step.abs());
             }
         }
@@ -138,29 +150,54 @@ pub fn calc_algebraic_roots(
         }
     }
 
-    if !state.y.iter().all(|v| v.is_finite()) {
-        state.y.copy_from_slice(&y_backup);
+    if !y.iter().all(|v| v.is_finite()) {
+        y.copy_from_slice(&y_backup);
         converged = false;
     }
 
-    if !converged && state.y.iter().all(|v| v.is_finite()) {
+    if !converged && y.iter().all(|v| v.is_finite()) {
         let (max_res, max_scaled_res) = eval_alg_residual_norms(
-            prob,
-            state,
-            &evaluator,
-            &mut scratch.res,
-            active_row_scales.as_deref(),
+            n, id, m, p, y, ydot, &evaluator, res_buf, active_row_scales.as_deref(),
         );
         if max_res.is_finite() {
             final_max_res = max_res;
             let check_metric = if active_row_scales.is_some() { max_scaled_res } else { max_res };
             converged = check_metric.is_finite() && check_metric < ALG_RES_TOL;
         } else {
-            state.y.copy_from_slice(&y_backup);
+            y.copy_from_slice(&y_backup);
             final_max_res = f64::NAN;
             converged = false;
         }
     }
+
+    (converged, final_max_res, iters_used)
+}
+
+/// Solves `F(y_diff, y_alg, ydot_diff=0, p) = 0` for consistent initial algebraic states `y_alg`.
+pub fn calc_algebraic_roots(
+    prob: &Problem,
+    state: &mut SystemState,
+    history: &mut BdfHistory,
+    scratch: &mut StepScratchpad,
+    linear_solver: &mut LinearSolver,
+    diag: &mut Diagnostics,
+) -> Result<(), String> {
+    let (converged, final_max_res, iters_used) = solve_damped_newton_roots(
+        prob.n,
+        &prob.id,
+        &state.p,
+        &prob.m,
+        &prob.cpr,
+        prob.fns,
+        &mut state.y,
+        &state.ydot,
+        Some(&prob.max_steps),
+        0.0,
+        &mut scratch.res,
+        &mut scratch.dy,
+        linear_solver,
+        diag,
+    );
 
     diag.ic_converged = converged;
     diag.ic_final_max_res = final_max_res;

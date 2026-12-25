@@ -2,7 +2,6 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use numpy::{PyArray1, PyArray2, ToPyArray};
 use rayon::prelude::*;
-use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::ffi::callbacks::NativeIcFn;
@@ -132,21 +131,6 @@ pub fn parse_protocol_steps(raw_steps: &[RawProtocolStep]) -> Vec<ProtocolStep> 
     }).collect()
 }
 
-fn print_progress(tag: &str, t: f64, pct: f64, v_idx: i32, y: &[f64], is_final: bool, completed: Option<(usize, usize)>) {
-    let p = pct.clamp(0.0, 1.0);
-    let v_str = if v_idx >= 0 && (v_idx as usize) < y.len() { format!(" | V: {:.3}V", y[v_idx as usize]) } else { String::new() };
-    let batch_str = if let Some((c, tot)) = completed { format!(" | {}/{} models", c, tot) } else { String::new() };
-
-    if is_final {
-        print!("\r▶ {:<4} [██████████████████████████████] 100.0% | t: {:.1}s{}{}   \n", tag, t, v_str, batch_str);
-    } else {
-        let filled = (p * 30.0) as usize;
-        let bar: String = std::iter::repeat('█').take(filled).chain(std::iter::repeat('-').take(30 - filled)).collect();
-        print!("\r▶ {:<4} [{}] {:.1}% | t: {:.1}s{}{}   ", tag, bar, p * 100.0, t, v_str, batch_str);
-    }
-    let _ = std::io::stdout().flush();
-}
-
 struct BatchExecutor<'a> {
     prob: &'a Problem,
     payload: &'a SolvePayload<'a>,
@@ -217,7 +201,7 @@ impl<'a> BatchExecutor<'a> {
             extract_obs(&instance, step * n_obs, &mut out_obs);
 
             if self.payload.show_progress && total_steps > 0 {
-                print_progress("Natv", t_eval[step], step as f64 / total_steps as f64, self.payload.v_idx, &instance.state.y, step == total_steps, None);
+                crate::diagnostics::print_progress("Natv", t_eval[step], step as f64 / total_steps as f64, self.payload.v_idx, &instance.state.y, step == total_steps, None);
             }
         }
 
@@ -247,7 +231,7 @@ impl<'a> BatchExecutor<'a> {
                     let steps = self.payload.protocol_steps.and_then(|protos| protos.get(idx)).map(|v| v.as_slice());
                     let res = self.execute_model(p, steps)?;
                     let c = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                    if self.payload.show_progress { print_progress("Btch", 0.0, c as f64 / total as f64, -1, &[], c == total, Some((c, total))); }
+                    if self.payload.show_progress { crate::diagnostics::print_progress("Btch", 0.0, c as f64 / total as f64, -1, &[], c == total, Some((c, total))); }
                     Ok(res)
                 }).collect()
             })

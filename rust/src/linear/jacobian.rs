@@ -1,5 +1,5 @@
 use crate::stepper::problem::{Problem, CprData};
-use crate::ffi::callbacks::{NativeJvpFn, NativeVjpFn};
+use crate::ffi::callbacks::{Callbacks, NativeJvpFn, NativeVjpFn};
 use crate::stepper::state::SystemState;
 use crate::linear::solver::LinearSolver;
 
@@ -158,18 +158,29 @@ pub fn assemble_triplets(
     );
 }
 
-pub fn assemble(prob: &Problem, state: &SystemState, linear_solver: &mut LinearSolver, c_j: f64) {
+pub fn assemble_raw(
+    n: usize,
+    y: &[f64],
+    ydot: &[f64],
+    p: &[f64],
+    m: &[f64],
+    cpr: &CprData,
+    id: &[f64],
+    fns: Callbacks,
+    linear_solver: &mut LinearSolver,
+    c_j: f64,
+) {
     match linear_solver {
         LinearSolver::SparseLu(lu) => {
-            if lu.dp_scratch.len() < state.p.len() {
-                lu.dp_scratch.resize(state.p.len(), 0.0);
+            if lu.dp_scratch.len() < p.len() {
+                lu.dp_scratch.resize(p.len(), 0.0);
             }
             assemble_triplets_with_scratch(
-                prob.n, &state.y, &state.ydot, &state.p, &prob.m, c_j,
-                prob.fns.jvp_fn, prob.fns.vjp_fn,
+                n, y, ydot, p, m, c_j,
+                fns.jvp_fn, fns.vjp_fn,
                 &mut lu.triplets,
-                &prob.cpr,
-                &prob.id,
+                cpr,
+                id,
                 &mut lu.jvp_scratch,
                 &mut lu.jvp_dy_scratch,
                 &mut lu.jvp_dydot_scratch,
@@ -181,20 +192,20 @@ pub fn assemble(prob: &Problem, state: &SystemState, linear_solver: &mut LinearS
             );
         }
         LinearSolver::Gmres(gmres) => {
-            let mut jvp_scratch = vec![0.0; prob.n];
-            let mut jvp_dy_scratch = vec![0.0; prob.n];
-            let mut jvp_dydot_scratch = vec![0.0; prob.n];
-            let mut res_scratch = vec![0.0; prob.n];
-            let mut dp_scratch = vec![0.0; state.p.len()];
-            let mut dy_scratch = vec![0.0; prob.n];
-            let mut dydot_scratch = vec![0.0; prob.n];
-            let mut lambda_scratch = vec![0.0; prob.n];
+            let mut jvp_scratch = vec![0.0; n];
+            let mut jvp_dy_scratch = vec![0.0; n];
+            let mut jvp_dydot_scratch = vec![0.0; n];
+            let mut res_scratch = vec![0.0; n];
+            let mut dp_scratch = vec![0.0; p.len()];
+            let mut dy_scratch = vec![0.0; n];
+            let mut dydot_scratch = vec![0.0; n];
+            let mut lambda_scratch = vec![0.0; n];
             assemble_triplets_with_scratch(
-                prob.n, &state.y, &state.ydot, &state.p, &prob.m, c_j,
-                prob.fns.jvp_fn, prob.fns.vjp_fn,
+                n, y, ydot, p, m, c_j,
+                fns.jvp_fn, fns.vjp_fn,
                 &mut gmres.triplets,
-                &prob.cpr,
-                &prob.id,
+                cpr,
+                id,
                 &mut jvp_scratch,
                 &mut jvp_dy_scratch,
                 &mut jvp_dydot_scratch,
@@ -206,4 +217,11 @@ pub fn assemble(prob: &Problem, state: &SystemState, linear_solver: &mut LinearS
             );
         }
     }
+}
+
+pub fn assemble(prob: &Problem, state: &SystemState, linear_solver: &mut LinearSolver, c_j: f64) {
+    assemble_raw(
+        prob.n, &state.y, &state.ydot, &state.p, &prob.m,
+        &prob.cpr, &prob.id, prob.fns, linear_solver, c_j,
+    );
 }

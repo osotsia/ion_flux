@@ -1,5 +1,4 @@
-use std::io::Write;
-use crate::diagnostics::SequenceTransition;
+use crate::diagnostics::{SequenceTransition, print_progress};
 use crate::stepper::problem::Problem;
 use crate::stepper::state::TimeStepper;
 use crate::control::bisection::{TrigInfo, check_trigger, execute_bisection, BisectionResult};
@@ -9,6 +8,10 @@ pub use crate::api::SolverError;
 pub struct ProtocolStep {
     pub s_type: i32, pub target_val: f64, pub t_limit: f64,
     pub trig: TrigInfo, pub p_mode: usize, pub p_i: usize, pub p_v: usize,
+}
+
+fn step_tag(s_type: i32) -> &'static str {
+    match s_type { 0 => "CC", 1 => "CV", 2 => "Rest", _ => "Step" }
 }
 
 fn record_point<S: TimeStepper>(
@@ -117,13 +120,13 @@ pub fn run_sequence<S: TimeStepper>(
                     trigger_residual: bisect_res.residual,
                 });
                 record_point(prob, stepper, out_t, out_traj, out_obs, &mut step_obs);
-                if show_progress { print_progress(step.s_type, stepper.t(), 1.0, v_idx, stepper.y(), true); }
+                if show_progress { print_progress(step_tag(step.s_type), stepper.t(), 1.0, v_idx, stepper.y(), true, None); }
                 break;
             }
             
             t_elapsed += dt_step;
             record_point(prob, stepper, out_t, out_traj, out_obs, &mut step_obs);
-            if show_progress { print_progress(step.s_type, stepper.t(), t_elapsed / step.t_limit, v_idx, stepper.y(), false); }
+            if show_progress { print_progress(step_tag(step.s_type), stepper.t(), t_elapsed / step.t_limit, v_idx, stepper.y(), false, None); }
         }
         if t_elapsed >= step.t_limit && step.t_limit != std::f64::INFINITY {
             stepper.record_transition(SequenceTransition {
@@ -134,26 +137,9 @@ pub fn run_sequence<S: TimeStepper>(
                 trigger_residual: 0.0,
             });
             if show_progress {
-                print_progress(step.s_type, stepper.t(), 1.0, v_idx, stepper.y(), true);
+                print_progress(step_tag(step.s_type), stepper.t(), 1.0, v_idx, stepper.y(), true, None);
             }
         }
     }
     Ok(())
-}
-
-fn print_progress(s_type: i32, t: f64, pct: f64, v_idx: i32, y: &[f64], is_final: bool) {
-    let name = match s_type { 0 => "CC", 1 => "CV", 2 => "Rest", _ => "Step" };
-    let v_str = if v_idx >= 0 { format!(" | V: {:.3}V", y[v_idx as usize]) } else { String::new() };
-    
-    if is_final {
-        print!("\r▶ {:<4} [██████████████████████████████] 100.0% | t: {:.1}s{}   \n", name, t, v_str);
-    } else if pct.is_nan() || pct.is_infinite() {
-        print!("\r▶ {:<4} ⏳ t: {:.1}s{}   ", name, t, v_str);
-    } else {
-        let p = pct.clamp(0.0, 1.0);
-        let filled = (p * 30.0) as usize;
-        let bar: String = std::iter::repeat('█').take(filled).chain(std::iter::repeat('-').take(30 - filled)).collect();
-        print!("\r▶ {:<4} [{}] {:.1}% | t: {:.1}s{}   ", name, bar, p * 100.0, t, v_str);
-    }
-    std::io::stdout().flush().unwrap();
 }

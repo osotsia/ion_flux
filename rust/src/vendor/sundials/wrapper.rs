@@ -4,22 +4,19 @@
 use pyo3::prelude::*;
 use numpy::{PyArray1, PyArray2, ToPyArray};
 use std::os::raw::{c_double, c_int, c_void};
-use std::io::Write;
-use crate::ffi::callbacks::{Callbacks, NativeIcFn, NativeResFn, NativeJvpFn, NativeVjpFn, NativeObsFn};
+use crate::ffi::callbacks::{Callbacks, NativeIcFn};
 use crate::stepper::problem::{CprData, Problem, SolverConfig};
 use crate::stepper::state::{Checkpoint, TimeStepper};
 use crate::control::sequence::{run_sequence, SolverError};
 use crate::api::batch_dispatcher::{RawProtocolStep, parse_protocol_steps};
-use crate::diagnostics::Diagnostics;
+use crate::diagnostics::{Diagnostics, print_progress};
 use crate::linear::jacobian::assemble_triplets;
-use crate::linear::sparse_lu::NativeSparseLuSolver;
+use crate::linear::solver::LinearSolver;
+use crate::nonlinear::solve_damped_newton_roots;
 use crate::vendor::sundials::sys::*;
 
 pub struct SundialsUserData {
-    pub res_fn: NativeResFn,
-    pub jvp_fn: Option<NativeJvpFn>,
-    pub vjp_fn: Option<NativeVjpFn>,
-    pub obs_fn: Option<NativeObsFn>,
+    pub fns: Callbacks,
     pub p: Vec<f64>,
     pub m: Vec<f64>,
     pub cpr: CprData,
@@ -32,7 +29,7 @@ pub struct SundialsUserData {
 
 unsafe extern "C" fn ida_res_callback(_t: c_double, y: N_Vector, yp: N_Vector, res: N_Vector, user_data: *mut c_void) -> c_int {
     let ud = &*(user_data as *const SundialsUserData);
-    (ud.res_fn)(N_VGetArrayPointer(y), N_VGetArrayPointer(yp), ud.p.as_ptr(), ud.m.as_ptr(), N_VGetArrayPointer(res));
+    (ud.fns.res_fn)(N_VGetArrayPointer(y), N_VGetArrayPointer(yp), ud.p.as_ptr(), ud.m.as_ptr(), N_VGetArrayPointer(res));
     0
 }
 
@@ -44,7 +41,7 @@ unsafe extern "C" fn ida_jac_callback(_t: c_double, c_j: c_double, y: N_Vector, 
         n, std::slice::from_raw_parts(N_VGetArrayPointer(y), n),
         std::slice::from_raw_parts(N_VGetArrayPointer(yp), n),
         &ud.p, &ud.m, c_j,
-        ud.jvp_fn, ud.vjp_fn,
+        ud.fns.jvp_fn, ud.fns.vjp_fn,
         &mut ud.triplets,
         &ud.cpr,
         &ud.id
@@ -103,11 +100,10 @@ impl SundialsHandle {
         cpr_seeds: Vec<Vec<f64>>, cpr_ptrs: Vec<usize>, cpr_rows: Vec<usize>, cpr_cols: Vec<usize>, cpr_dense: Vec<usize>,
         rel_tol: Option<f64>, abs_tol: Option<f64>
     ) -> PyResult<Self> {
-        let lib = unsafe { libloading::Library::new(&lib_path).expect("Failed to load JIT shared library.") };
-        let res_fn: NativeResFn = unsafe { *lib.get::<NativeResFn>(b"evaluate_residual\0").unwrap() };
-        let jvp_fn: Option<NativeJvpFn> = unsafe { lib.get::<NativeJvpFn>(b"evaluate_jvp\0").map(|s| *s).ok() };
-        let vjp_fn: Option<NativeVjpFn> = unsafe { lib.get::<NativeVjpFn>(b"evaluate_vjp\0").map(|s| *s).ok() };
-        let obs_fn: Option<NativeObsFn> = unsafe { lib.get::<NativeObsFn>(b"evaluate_observables\0").map(|s| *s).ok() };
+        let lib = unsafe {
+            libloading::Library::new(&lib_path).map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?
+        };
+        let fns = Callbacks::from_lib(&lib).map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
         
         let cpr = CprData { color_seeds: cpr_seeds, color_ptrs: cpr_ptrs, color_rows: cpr_rows, color_cols: cpr_cols, dense_rows: cpr_dense };
         let sunctx = unsafe { get_safe_sundials_context() };
@@ -119,7 +115,7 @@ impl SundialsHandle {
         let ida_mem = unsafe { IDACreate(sunctx) };
         
         let mut triplets = Vec::with_capacity(n * 50);
-        assemble_triplets(n, &y0, &ydot0, &p, &m, 1.0, jvp_fn, vjp_fn, &mut triplets, &cpr, &id);
+        assemble_triplets(n, &y0, &ydot0, &p, &m, 1.0, fns.jvp_fn, fns.vjp_fn, &mut triplets, &cpr, &id);
         
         let mut actual_bw: isize = 0;
         for &(r, c, _) in &triplets {
@@ -130,7 +126,7 @@ impl SundialsHandle {
         let sun_bw = actual_bw;
         
         let user_data = Box::new(SundialsUserData { 
-            res_fn, jvp_fn, vjp_fn, obs_fn, p, m, cpr, triplets, is_banded, sun_bw, n, id: id.clone()
+            fns, p, m, cpr, triplets, is_banded, sun_bw, n, id: id.clone()
         });
         
         unsafe {
@@ -191,98 +187,26 @@ impl SundialsHandle {
     }
     
     pub fn calc_algebraic_roots(&mut self) -> PyResult<()> {
-        let max_iters = 50;
         let mut res = vec![0.0; self.n];
         let mut dy = vec![0.0; self.n];
-        let mut lu = NativeSparseLuSolver::new(self.n, 0);
+        let mut linear_solver = LinearSolver::new(self.n, 0);
         let mut diag = Diagnostics::new(self.n);
-        let mut prev_max_res = f64::INFINITY;
-        let mut active_row_scales: Option<Vec<f64>> = None;
-
-        for iter in 0..max_iters {
-            unsafe {
-                (self.user_data.res_fn)(
-                    self._y_data.as_ptr(),
-                    self._yp_data.as_ptr(),
-                    self.user_data.p.as_ptr(),
-                    self.user_data.m.as_ptr(),
-                    res.as_mut_ptr(),
-                );
-            }
-
-            let mut max_res = 0.0_f64;
-            let mut max_scaled_res = 0.0_f64;
-            for i in 0..self.n {
-                if self._id_data[i] < 0.5 {
-                    let r = res[i].abs();
-                    if !r.is_finite() {
-                        max_res = f64::NAN;
-                        break;
-                    }
-                    max_res = max_res.max(r);
-                    let scale = active_row_scales
-                        .as_ref()
-                        .and_then(|s| s.get(i).copied())
-                        .unwrap_or(1.0);
-                    max_scaled_res = max_scaled_res.max(r * scale);
-                }
-            }
-            if !max_res.is_finite() {
-                break;
-            }
-            let metric = if active_row_scales.is_some() { max_scaled_res } else { max_res };
-            if metric < 1e-8 {
-                break;
-            }
-
-            let needs_refactor = iter == 0 || max_res >= prev_max_res * 0.7;
-            prev_max_res = max_res;
-            if needs_refactor {
-                assemble_triplets(
-                    self.n,
-                    &self._y_data,
-                    &self._yp_data,
-                    &self.user_data.p,
-                    &self.user_data.m,
-                    0.0,
-                    self.user_data.jvp_fn,
-                    self.user_data.vjp_fn,
-                    &mut lu.triplets,
-                    &self.user_data.cpr,
-                    &self._id_data,
-                );
-                if lu.factorize_from_triplets(&mut diag).is_err() {
-                    break;
-                }
-                active_row_scales = Some(lu.row_scales.clone());
-            }
-
-            for i in 0..self.n {
-                dy[i] = if self._id_data[i] > 0.5 { 0.0 } else { -res[i] };
-            }
-            if lu.solve(&mut dy, &mut diag).is_err() {
-                break;
-            }
-
-            let mut max_step = 0.0_f64;
-            for i in 0..self.n {
-                if self._id_data[i] < 0.5 {
-                    let mut step = dy[i];
-                    if !step.is_finite() {
-                        max_step = f64::INFINITY;
-                        break;
-                    }
-                    if step.abs() > 0.1_f64 {
-                        step = step.signum() * 0.1_f64;
-                    }
-                    self._y_data[i] += step * 0.8;
-                    max_step = max_step.max(step.abs());
-                }
-            }
-            if !max_step.is_finite() || max_step < 1e-14 {
-                break;
-            }
-        }
+        let _ = solve_damped_newton_roots(
+            self.n,
+            &self._id_data,
+            &self.user_data.p,
+            &self.user_data.m,
+            &self.user_data.cpr,
+            self.user_data.fns,
+            &mut self._y_data,
+            &self._yp_data,
+            None,
+            0.1,
+            &mut res,
+            &mut dy,
+            &mut linear_solver,
+            &mut diag,
+        );
 
         let y_ptr = unsafe { N_VGetArrayPointer(self.y_vec) };
         for i in 0..self.n { unsafe { *y_ptr.add(i) = self._y_data[i]; } }
@@ -304,7 +228,7 @@ impl SundialsHandle {
 
 impl SundialsHandle {
     pub fn get_observables(&mut self, obs: &mut [f64]) -> PyResult<()> {
-        if let Some(f) = self.user_data.obs_fn {
+        if let Some(f) = self.user_data.fns.obs_fn {
             unsafe { f(self._y_data.as_ptr(), self._yp_data.as_ptr(), self.user_data.p.as_ptr(), self.user_data.m.as_ptr(), obs.as_mut_ptr()); }
         }
         Ok(())
@@ -420,17 +344,15 @@ pub fn solve_ida_sundials<'py>(
         for i in 0..n_obs { out_obs[step * n_obs + i] = step_obs[i]; }
         
         if show_progress && total_steps > 0 {
-            let is_final = step == total_steps;
-            let pct = (step as f64 / total_steps as f64).clamp(0.0, 1.0);
-            let v_str = if v_idx >= 0 { format!(" | V: {:.3}V", handle._y_data[v_idx as usize]) } else { String::new() };
-            if is_final {
-                print!("\r▶ {:<4} [██████████████████████████████] 100.0% | t: {:.1}s{}   \n", "Sund", t_eval[step], v_str);
-            } else {
-                let filled = (pct * 30.0) as usize;
-                let bar: String = std::iter::repeat('█').take(filled).chain(std::iter::repeat('-').take(30 - filled)).collect();
-                print!("\r▶ {:<4} [{}] {:.1}% | t: {:.1}s{}   ", "Sund", bar, pct * 100.0, t_eval[step], v_str);
-            }
-            std::io::stdout().flush().unwrap();
+            print_progress(
+                "Sund",
+                t_eval[step],
+                step as f64 / total_steps as f64,
+                v_idx,
+                &handle._y_data,
+                step == total_steps,
+                None,
+            );
         }
     }
     
@@ -495,11 +417,8 @@ pub fn solve_ida_sequence<'py>(
         cpr: handle.user_data.cpr.clone(),
         config: SolverConfig::default(),
         fns: Callbacks {
-            res_fn: handle.user_data.res_fn,
-            obs_fn: handle.user_data.obs_fn,
-            jvp_fn: handle.user_data.jvp_fn,
-            vjp_fn: handle.user_data.vjp_fn,
             set_threads_fn: None,
+            ..handle.user_data.fns
         },
     };
 
